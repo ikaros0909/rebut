@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import type { Metadata } from "next";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import type { AiVerdict, SideScore } from "@/lib/ai/judge";
@@ -8,6 +9,58 @@ import { VoteForm } from "./vote-form";
 import { RematchButton } from "./rematch-button";
 
 export const dynamic = "force-dynamic";
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ matchId: string }>;
+}): Promise<Metadata> {
+  const { matchId } = await params;
+  const match = await prisma.match.findUnique({
+    where: { id: matchId },
+    include: { topic: { select: { title: true } } },
+  });
+  if (!match) return { title: "REBUT" };
+
+  const verdict = match.aiVerdict as unknown as AiVerdict | null;
+  const isClosed = match.status === "CLOSED" && !!match.revealedAt;
+
+  // 진행 중인 매치는 정체 보호를 위해 OG 이미지 노출 안 함.
+  const title = isClosed
+    ? `${match.topic.title} — REBUT`
+    : `${match.topic.title} (진행 중) — REBUT`;
+  const description = isClosed
+    ? verdict?.oneLiner
+      ? `“${verdict.oneLiner}”`
+      : "정체를 숨긴 채 끝난 매치. 결과를 확인하세요."
+    : "매일 밤 8시, 정체를 숨긴 말빨 토너먼트.";
+
+  return {
+    title,
+    description,
+    openGraph: {
+      title,
+      description,
+      type: "article",
+      ...(isClosed && {
+        images: [
+          {
+            url: `/api/og/match/${matchId}`,
+            width: 1080,
+            height: 1080,
+            alt: title,
+          },
+        ],
+      }),
+    },
+    twitter: {
+      card: isClosed ? "summary_large_image" : "summary",
+      title,
+      description,
+      ...(isClosed && { images: [`/api/og/match/${matchId}`] }),
+    },
+  };
+}
 
 export default async function MatchDetailPage({
   params,
