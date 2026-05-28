@@ -38,11 +38,35 @@ export async function POST(req: Request) {
     }
 
     const { title, description, scheduledDate } = parsed.data;
+    const target = new Date(scheduledDate);
+
+    // 컨셉 §4.④: 매일 1주제. 같은 날에 SCHEDULED/COLLECTING/MATCHING/REBUTTING/VOTING 주제 있으면 거부.
+    const dayStart = new Date(target);
+    dayStart.setHours(0, 0, 0, 0);
+    const dayEnd = new Date(dayStart);
+    dayEnd.setDate(dayEnd.getDate() + 1);
+
+    const conflicting = await prisma.topic.findFirst({
+      where: {
+        scheduledDate: { gte: dayStart, lt: dayEnd },
+        status: { in: ["SCHEDULED", "COLLECTING", "MATCHING", "REBUTTING", "VOTING"] },
+      },
+      select: { id: true, title: true, status: true },
+    });
+    if (conflicting) {
+      return NextResponse.json(
+        {
+          error: `같은 날(${dayStart.toISOString().slice(0, 10)})에 이미 진행 중인 주제가 있습니다: "${conflicting.title}" (${conflicting.status}). 매일 1주제만 허용됩니다.`,
+        },
+        { status: 409 },
+      );
+    }
+
     const topic = await prisma.topic.create({
       data: {
         title: title.trim(),
         description: description?.trim() || null,
-        scheduledDate: new Date(scheduledDate),
+        scheduledDate: target,
         status: "SCHEDULED",
       },
     });

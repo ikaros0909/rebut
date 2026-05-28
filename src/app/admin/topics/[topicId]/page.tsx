@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { MatchingTrigger } from "./matching-trigger";
 import { MatchCloseButton } from "./match-close-button";
+import { identityLabel, type IdentitySide, SIDE_INCLUDE } from "@/lib/identity";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +24,7 @@ export default async function AdminTopicDetailPage({
           botId: true,
           content: true,
           createdAt: true,
-          bot: { select: { personaName: true } },
+          ...SIDE_INCLUDE,
         },
         orderBy: { createdAt: "asc" },
       },
@@ -33,8 +34,8 @@ export default async function AdminTopicDetailPage({
           status: true,
           blueSubmissionId: true,
           redSubmissionId: true,
-          blueSubmission: { select: { authorType: true, bot: { select: { personaName: true } } } },
-          redSubmission: { select: { authorType: true, bot: { select: { personaName: true } } } },
+          blueSubmission: { select: { authorType: true, ...SIDE_INCLUDE } },
+          redSubmission: { select: { authorType: true, ...SIDE_INCLUDE } },
           createdAt: true,
         },
         orderBy: { createdAt: "asc" },
@@ -133,8 +134,8 @@ export default async function AdminTopicDetailPage({
             {topic.submissions.map((s) => (
               <li key={s.id} className="text-sm border border-white/10 rounded p-3 bg-black/30">
                 <p className="text-xs text-white/40 mb-1">
-                  {s.authorType === "BOT" ? `🤖 ${s.bot?.personaName ?? "봇"}` : "👤 사용자"}{" "}
-                  · {new Date(s.createdAt).toISOString().replace("T", " ").slice(0, 19)}
+                  {identityLabel(s)} ·{" "}
+                  {new Date(s.createdAt).toISOString().replace("T", " ").slice(0, 19)}
                 </p>
                 <p className="text-white/80 whitespace-pre-wrap">{s.content}</p>
               </li>
@@ -155,16 +156,7 @@ function Stat({ label, value }: { label: string; value: number }) {
   );
 }
 
-function SideTag({
-  side,
-  color,
-}: {
-  side: { authorType: string; bot: { personaName: string } | null };
-  color: "blue" | "red";
-}) {
+function SideTag({ side, color }: { side: IdentitySide; color: "blue" | "red" }) {
   const colorCls = color === "blue" ? "text-sky-400" : "text-rose-400";
-  if (side.authorType === "BOT") {
-    return <span className={`font-bold ${colorCls}`}>🤖 {side.bot?.personaName ?? "봇"}</span>;
-  }
-  return <span className={`font-bold ${colorCls}`}>👤 사용자</span>;
+  return <span className={`font-bold ${colorCls}`}>{identityLabel(side)}</span>;
 }

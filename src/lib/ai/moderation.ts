@@ -36,12 +36,13 @@ export interface ModerationResult {
 }
 
 export async function moderateContent(text: string): Promise<ModerationResult> {
-  // mock 모드: 명백한 욕설 단어만 차단 (테스트용 휴리스틱)
+  // mock 모드: 명백한 욕설 단어만 차단 (테스트용 휴리스틱).
+  // 사용자에게 표시되는 메시지는 mock 임을 노출하지 않음.
   if (process.env.USE_MOCK_AI === "true") {
     const banned = ["씨발", "병신", "fuck", "shit"];
     const lowered = text.toLowerCase();
     if (banned.some((w) => lowered.includes(w))) {
-      return { passed: false, reason: "[mock] 욕설 감지" };
+      return { passed: false, reason: "욕설/혐오 표현이 감지됐습니다." };
     }
     return { passed: true };
   }

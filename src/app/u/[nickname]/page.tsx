@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { auth } from "@/lib/auth";
 import type { AiVerdict } from "@/lib/ai/judge";
+import { identityLabel, SIDE_INCLUDE } from "@/lib/identity";
 
 export const dynamic = "force-dynamic";
 
@@ -43,20 +44,8 @@ export default async function ProfilePage({
     take: 20,
     include: {
       topic: { select: { title: true } },
-      blueSubmission: {
-        select: {
-          userId: true,
-          authorType: true,
-          bot: { select: { personaName: true } },
-        },
-      },
-      redSubmission: {
-        select: {
-          userId: true,
-          authorType: true,
-          bot: { select: { personaName: true } },
-        },
-      },
+      blueSubmission: { select: { userId: true, authorType: true, ...SIDE_INCLUDE } },
+      redSubmission: { select: { userId: true, authorType: true, ...SIDE_INCLUDE } },
     },
   });
 
@@ -103,10 +92,7 @@ export default async function ProfilePage({
                 const v = m.aiVerdict as unknown as AiVerdict | null;
                 const isBlue = m.blueSubmission.userId === user.id;
                 const opponentSub = isBlue ? m.redSubmission : m.blueSubmission;
-                const opponentLabel =
-                  opponentSub.authorType === "BOT"
-                    ? `🤖 ${opponentSub.bot?.personaName ?? "봇"}`
-                    : "👤 사용자";
+                const opponentLabel = identityLabel(opponentSub);
                 const mySide = isBlue ? "BLUE" : "RED";
                 const result =
                   v?.winner === mySide

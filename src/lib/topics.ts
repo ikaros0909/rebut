@@ -1,32 +1,42 @@
 import { prisma } from "@/lib/prisma";
 
 /**
- * "오늘의 주제" 1개를 결정한다.
+ * "입론 받을 주제" 1개. /today 가 사용.
  *
  * 우선순위:
- *  1. 현재 진행 중인 (COLLECTING/MATCHING/REBUTTING/VOTING) 주제 — createdAt desc
- *     (매칭이 시작되면 그 주제가 끝날 때까지 /today 에 고정)
- *  2. 없으면 오늘/미래의 SCHEDULED 중 가장 가까운 날짜
- *  3. 그것도 없으면 null
+ *  1. 현재 입론 수집 단계 (SCHEDULED / COLLECTING) 주제 중 가장 가까운 미래의 것
+ *     - 사용자가 지금 입론하면 다음 매칭에 들어감
+ *  2. 없으면 null (오늘 입론 받을 주제 없음)
  *
- * MVP 단계 가정: 동시에 진행 중인 주제는 1개. 향후 시즌제·복수 매치 도입 시 정책 재검토.
+ * 진행 중 (MATCHING/REBUTTING/VOTING) 주제는 입론 받지 않음 → 별도로 표시.
  */
-export async function getActiveTopic() {
-  const inProgress = await prisma.topic.findFirst({
-    where: {
-      status: { in: ["COLLECTING", "MATCHING", "REBUTTING", "VOTING"] },
-    },
-    orderBy: { createdAt: "desc" },
-  });
-  if (inProgress) return inProgress;
-
+export async function getTopicForOpening() {
   const start = new Date();
   start.setHours(0, 0, 0, 0);
+
   return prisma.topic.findFirst({
     where: {
       scheduledDate: { gte: start },
-      status: "SCHEDULED",
+      status: { in: ["SCHEDULED", "COLLECTING"] },
     },
     orderBy: { scheduledDate: "asc" },
   });
+}
+
+/**
+ * "진행 중 (시민 평가) 주제" 1개. 별도 안내용.
+ */
+export async function getTopicInVoting() {
+  return prisma.topic.findFirst({
+    where: { status: "VOTING" },
+    orderBy: { scheduledDate: "desc" },
+  });
+}
+
+/**
+ * 하위호환 (기존 호출). 입론 받을 주제 우선, 없으면 진행 중.
+ * 새 코드는 위 두 함수를 명시적으로 호출하는 것을 권장.
+ */
+export async function getActiveTopic() {
+  return (await getTopicForOpening()) ?? (await getTopicInVoting());
 }

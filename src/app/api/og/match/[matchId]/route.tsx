@@ -1,6 +1,7 @@
 import { ImageResponse } from "next/og";
 import { prisma } from "@/lib/prisma";
 import type { AiVerdict } from "@/lib/ai/judge";
+import { identityLabel, SIDE_INCLUDE } from "@/lib/identity";
 
 // REBUT 결과 카드 v2 — 1080x1080.
 // 변경점 (v1 → v2):
@@ -24,12 +25,8 @@ export async function GET(
     where: { id: matchId },
     include: {
       topic: { select: { title: true } },
-      blueSubmission: {
-        select: { authorType: true, bot: { select: { personaName: true } } },
-      },
-      redSubmission: {
-        select: { authorType: true, bot: { select: { personaName: true } } },
-      },
+      blueSubmission: { select: { authorType: true, ...SIDE_INCLUDE } },
+      redSubmission: { select: { authorType: true, ...SIDE_INCLUDE } },
     },
   });
 
@@ -225,11 +222,6 @@ export async function GET(
     ),
     { width: SIZE, height: SIZE },
   );
-}
-
-function identityLabel(sub: { authorType: string; bot: { personaName: string } | null }): string {
-  if (sub.authorType === "BOT") return `🤖 ${sub.bot?.personaName ?? "봇"}`;
-  return "👤 사용자";
 }
 
 function CornerCard({

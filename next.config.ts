@@ -11,6 +11,10 @@ const nextConfig: NextConfig = {
     "10.2.2.*",
     "localhost",
     "127.0.0.1",
+    "*.ngrok-free.app",
+    "*.ngrok.app",
+    "*.ngrok.io",
+    "*.ngrok-free.dev",
   ],
 };
 

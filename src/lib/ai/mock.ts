@@ -38,8 +38,10 @@ export const mockChat: ChatFn = async (req, model) => {
 
   await new Promise((r) => setTimeout(r, 50 + Math.floor(rand() * 200)));
 
+  // mock 티 안 나게 — 그냥 phrases 만. 사용자에겐 봇 응답으로 보임.
+  void model;
   return {
-    text: `[mock:${model}] ${phrases.join(" ")}`,
+    text: phrases.join(" "),
     latencyMs: 50,
     usage: { inputTokens: 0, outputTokens: 0 },
   };

@@ -1,8 +1,10 @@
 import Link from "next/link";
 import { auth, signOut } from "@/lib/auth";
+import { isAdminEmail } from "@/lib/authz";
 
 export async function GlobalNav() {
   const session = await auth();
+  const isAdmin = isAdminEmail(session?.user?.email);
 
   return (
     <header className="border-b border-white/10">
@@ -20,6 +22,14 @@ export async function GlobalNav() {
           <Link href="/leaderboard" className="hover:text-white">
             랭킹
           </Link>
+          {isAdmin && (
+            <Link
+              href="/admin/topics"
+              className="rounded border border-amber-400/40 bg-amber-400/10 px-2 py-0.5 text-xs font-bold text-amber-300 hover:bg-amber-400/20"
+            >
+              관리
+            </Link>
+          )}
         </nav>
         <div className="ml-auto flex items-center gap-3 text-sm">
           {session?.user ? (

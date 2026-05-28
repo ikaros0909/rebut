@@ -4,10 +4,12 @@ import type { Metadata } from "next";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import type { AiVerdict, SideScore } from "@/lib/ai/judge";
+import { identityLabel as labelIdentity, SIDE_INCLUDE } from "@/lib/identity";
 import { RebuttalForm } from "./rebuttal-form";
 import { VoteForm } from "./vote-form";
 import { RematchButton } from "./rematch-button";
 import { ShareButtons } from "./share-buttons";
+import { HiddenIdentity } from "@/components/hidden-identity";
 
 export const dynamic = "force-dynamic";
 
@@ -76,24 +78,10 @@ export default async function MatchDetailPage({
     include: {
       topic: { select: { id: true, title: true, status: true } },
       blueSubmission: {
-        select: {
-          id: true,
-          content: true,
-          authorType: true,
-          userId: true,
-          botId: true,
-          bot: { select: { personaName: true } },
-        },
+        select: { id: true, content: true, authorType: true, userId: true, botId: true, ...SIDE_INCLUDE },
       },
       redSubmission: {
-        select: {
-          id: true,
-          content: true,
-          authorType: true,
-          userId: true,
-          botId: true,
-          bot: { select: { personaName: true } },
-        },
+        select: { id: true, content: true, authorType: true, userId: true, botId: true, ...SIDE_INCLUDE },
       },
       _count: { select: { votes: true } },
     },
@@ -113,8 +101,8 @@ export default async function MatchDetailPage({
     }
   }
 
-  const blueIdentity = isRevealed ? identityLabel(match.blueSubmission) : null;
-  const redIdentity = isRevealed ? identityLabel(match.redSubmission) : null;
+  const blueIdentity = isRevealed ? labelIdentity(match.blueSubmission) : null;
+  const redIdentity = isRevealed ? labelIdentity(match.redSubmission) : null;
 
   // 시민 표 (CLOSED 시 표시)
   const totalVotes = match.blueVoteCount + match.redVoteCount;
@@ -277,14 +265,6 @@ export default async function MatchDetailPage({
   );
 }
 
-function identityLabel(sub: {
-  authorType: string;
-  bot: { personaName: string } | null;
-}): string {
-  if (sub.authorType === "BOT") return `🤖 ${sub.bot?.personaName ?? "봇"}`;
-  return "👤 사용자";
-}
-
 function buildShareText(
   verdict: AiVerdict,
   blueId: string | null,
@@ -423,7 +403,7 @@ function SideCard({
         {identity ? (
           <p className="text-sm font-bold">{identity}</p>
         ) : (
-          <p className="text-xs text-white/30">🎭 정체 숨김</p>
+          <HiddenIdentity />
         )}
       </div>
 

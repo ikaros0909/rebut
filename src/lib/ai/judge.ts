@@ -200,8 +200,8 @@ function mockVerdict(input: JudgeInput): AiVerdict {
     winner,
     oneLinerSide,
     oneLiner,
-    summary: `[mock] ${winner === "DRAW" ? "박빙" : winner + " 우세"}`,
-    modelKey: "mock:judge",
+    summary: winner === "DRAW" ? "박빙 — 양쪽 다 단단함" : `${winner === "BLUE" ? "청" : "홍"} 우세`,
+    modelKey: JUDGE_MODEL, // mock 임을 노출하지 않음
     judgedAt: new Date().toISOString(),
   };
 }

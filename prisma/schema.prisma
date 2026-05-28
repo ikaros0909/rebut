@@ -35,6 +35,7 @@ model User {
 
   accounts      Account[]
   sessions      Session[]
+  submissions   Submission[]
 
   @@index([nickname])
 }
@@ -126,10 +127,10 @@ model Submission {
   // 작성자: User 또는 Bot 중 하나 (XOR — 둘 다 null 이거나 둘 다 채워지면 안 됨, 앱 레이어 보장)
   authorType         AuthorType
   userId             String?
+  user               User?          @relation(fields: [userId], references: [id])
   botId              String?
   bot                Bot?           @relation(fields: [botId], references: [id])
-  // (User 관계는 정체 추론 부담 줄이기 위해 의도적으로 직접 관계 미설정;
-  //  필요 시 userId 로 별도 조회. 향후 정체 공개 후 join 필요해지면 추가.)
+  // 정체 공개 후 닉네임 노출용. 매치 진행 중엔 include 하지 않거나 RSC 에서만 사용.
 
   content            String         @db.Text  // 60초 입론, 최대 500자
   toneCheckPassed    Boolean        @default(false)
