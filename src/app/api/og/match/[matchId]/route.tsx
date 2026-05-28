@@ -2,8 +2,13 @@ import { ImageResponse } from "next/og";
 import { prisma } from "@/lib/prisma";
 import type { AiVerdict } from "@/lib/ai/judge";
 
-// REBUT 결과 카드 — 1080x1080 (인스타·SNS 1:1 최적).
-// Satori 제약: 다자식 div 는 explicit `display: flex` 필요. 모든 div 에 명시.
+// REBUT 결과 카드 v2 — 1080x1080.
+// 변경점 (v1 → v2):
+//   - 시민 평가 결과 통합 표시
+//   - AI vs 시민 의견 불일치 시 "🔥 논란" 배지
+//   - 만장일치(AI=시민)면 "만장일치 KO" 배지
+//
+// Satori 제약: 모든 다자식 div 는 `display: flex` 명시.
 
 export const dynamic = "force-dynamic";
 
@@ -20,32 +25,41 @@ export async function GET(
     include: {
       topic: { select: { title: true } },
       blueSubmission: {
-        select: {
-          authorType: true,
-          bot: { select: { personaName: true } },
-        },
+        select: { authorType: true, bot: { select: { personaName: true } } },
       },
       redSubmission: {
-        select: {
-          authorType: true,
-          bot: { select: { personaName: true } },
-        },
+        select: { authorType: true, bot: { select: { personaName: true } } },
       },
     },
   });
 
-  if (!match) {
-    return new Response("Not found", { status: 404 });
-  }
+  if (!match) return new Response("Not found", { status: 404 });
   if (!match.revealedAt) {
     return new Response("아직 정체가 공개되지 않은 매치입니다.", { status: 403 });
   }
 
   const verdict = match.aiVerdict as unknown as AiVerdict | null;
-  const winnerLabel =
-    verdict?.winner === "DRAW" ? "DRAW" : verdict?.winner === "BLUE" ? "청 승" : "홍 승";
-  const winnerAccent =
-    verdict?.winner === "BLUE" ? "#60a5fa" : verdict?.winner === "RED" ? "#fb7185" : "#e5e5e5";
+
+  // AI 결과
+  const aiWinner = verdict?.winner ?? "DRAW";
+  const aiWinnerLabel = aiWinner === "DRAW" ? "DRAW" : aiWinner === "BLUE" ? "청" : "홍";
+
+  // 시민 결과
+  const totalVotes = match.blueVoteCount + match.redVoteCount;
+  const civicWinner: "BLUE" | "RED" | "DRAW" | null =
+    totalVotes === 0
+      ? null
+      : match.blueVoteCount === match.redVoteCount
+        ? "DRAW"
+        : match.blueVoteCount > match.redVoteCount
+          ? "BLUE"
+          : "RED";
+  const civicLabel = civicWinner === null ? "—" : civicWinner === "DRAW" ? "동률" : civicWinner === "BLUE" ? "청" : "홍";
+  const bluePct = totalVotes ? Math.round((match.blueVoteCount / totalVotes) * 100) : 0;
+  const redPct = totalVotes ? 100 - bluePct : 0;
+
+  const disagreement = verdict && civicWinner && aiWinner !== civicWinner;
+  const unanimous = verdict && civicWinner && aiWinner === civicWinner && totalVotes > 0;
 
   const blueId = identityLabel(match.blueSubmission);
   const redId = identityLabel(match.redSubmission);
@@ -64,16 +78,16 @@ export async function GET(
           flexDirection: "column",
           background: "#000",
           color: "#fff",
-          padding: 64,
+          padding: 56,
           fontFamily: '"Geist", sans-serif',
         }}
       >
         {/* Header */}
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-          <div style={{ display: "flex", fontSize: 56, fontWeight: 900, letterSpacing: -2 }}>
+          <div style={{ display: "flex", fontSize: 52, fontWeight: 900, letterSpacing: -2 }}>
             REBUT
           </div>
-          <div style={{ display: "flex", fontSize: 24, color: "rgba(255,255,255,0.5)" }}>
+          <div style={{ display: "flex", fontSize: 22, color: "rgba(255,255,255,0.5)" }}>
             인간인가, AI인가
           </div>
         </div>
@@ -82,8 +96,8 @@ export async function GET(
         <div
           style={{
             display: "flex",
-            marginTop: 48,
-            fontSize: 44,
+            marginTop: 32,
+            fontSize: 40,
             fontWeight: 700,
             lineHeight: 1.25,
           }}
@@ -91,39 +105,93 @@ export async function GET(
           {match.topic.title}
         </div>
 
+        {/* Disagreement / Unanimous badge */}
+        {disagreement && (
+          <div
+            style={{
+              display: "flex",
+              alignSelf: "flex-start",
+              marginTop: 20,
+              padding: "8px 18px",
+              borderRadius: 999,
+              background: "rgba(250, 204, 21, 0.12)",
+              border: "2px solid rgba(250, 204, 21, 0.6)",
+              color: "#facc15",
+              fontSize: 24,
+              fontWeight: 800,
+            }}
+          >
+            🔥 AI vs 시민 의견 불일치 — 논란
+          </div>
+        )}
+        {unanimous && (
+          <div
+            style={{
+              display: "flex",
+              alignSelf: "flex-start",
+              marginTop: 20,
+              padding: "8px 18px",
+              borderRadius: 999,
+              background: "rgba(34, 197, 94, 0.12)",
+              border: "2px solid rgba(34, 197, 94, 0.6)",
+              color: "#4ade80",
+              fontSize: 24,
+              fontWeight: 800,
+            }}
+          >
+            ⚡ 만장일치 KO
+          </div>
+        )}
+
         {/* Identities */}
         <div
           style={{
             display: "flex",
-            marginTop: 56,
+            marginTop: 36,
             justifyContent: "space-between",
             alignItems: "center",
-            gap: 32,
+            gap: 28,
           }}
         >
-          <CornerCard color="#60a5fa" label="청코너" identity={blueId} score={verdict?.blue.total} isWinner={verdict?.winner === "BLUE"} />
-          <div style={{ display: "flex", fontSize: 64, fontWeight: 900, color: "rgba(255,255,255,0.4)" }}>
+          <CornerCard
+            color="#60a5fa"
+            label="청코너"
+            identity={blueId}
+            score={verdict?.blue.total}
+            isAiWinner={aiWinner === "BLUE"}
+          />
+          <div style={{ display: "flex", fontSize: 56, fontWeight: 900, color: "rgba(255,255,255,0.4)" }}>
             VS
           </div>
-          <CornerCard color="#fb7185" label="홍코너" identity={redId} score={verdict?.red.total} isWinner={verdict?.winner === "RED"} />
+          <CornerCard
+            color="#fb7185"
+            label="홍코너"
+            identity={redId}
+            score={verdict?.red.total}
+            isAiWinner={aiWinner === "RED"}
+          />
         </div>
 
-        {/* Verdict */}
+        {/* AI vs Civic 결과 */}
         <div
           style={{
             display: "flex",
-            marginTop: 48,
-            flexDirection: "column",
-            alignItems: "center",
-            textAlign: "center",
+            marginTop: 32,
+            gap: 20,
           }}
         >
-          <div style={{ display: "flex", fontSize: 28, color: "rgba(255,255,255,0.5)" }}>
-            AI 심판 판정
-          </div>
-          <div style={{ display: "flex", fontSize: 72, fontWeight: 900, color: winnerAccent, marginTop: 8 }}>
-            {winnerLabel}
-          </div>
+          <ResultBox
+            label="🤖 AI 심판"
+            winner={aiWinnerLabel}
+            winnerColor={aiWinner === "BLUE" ? "#60a5fa" : aiWinner === "RED" ? "#fb7185" : "#e5e5e5"}
+            detail={verdict ? `청 ${verdict.blue.total} · 홍 ${verdict.red.total}` : "—"}
+          />
+          <ResultBox
+            label="👥 시민 평가"
+            winner={civicLabel}
+            winnerColor={civicWinner === "BLUE" ? "#60a5fa" : civicWinner === "RED" ? "#fb7185" : "#e5e5e5"}
+            detail={totalVotes === 0 ? "표 없음" : `청 ${bluePct}% · 홍 ${redPct}% (${totalVotes}표)`}
+          />
         </div>
 
         {/* OneLiner */}
@@ -132,19 +200,19 @@ export async function GET(
             display: "flex",
             marginTop: "auto",
             flexDirection: "column",
-            padding: 28,
+            padding: 24,
             background: "rgba(255,255,255,0.06)",
             border: "1px solid rgba(255,255,255,0.15)",
-            borderRadius: 24,
+            borderRadius: 20,
           }}
         >
-          <div style={{ display: "flex", fontSize: 22, color: "rgba(255,255,255,0.5)", marginBottom: 12 }}>
+          <div style={{ display: "flex", fontSize: 20, color: "rgba(255,255,255,0.5)", marginBottom: 10 }}>
             {oneLinerLabel}
           </div>
           <div
             style={{
               display: "flex",
-              fontSize: 34,
+              fontSize: 30,
               fontWeight: 700,
               lineHeight: 1.35,
               wordBreak: "keep-all",
@@ -169,13 +237,13 @@ function CornerCard({
   label,
   identity,
   score,
-  isWinner,
+  isAiWinner,
 }: {
   color: string;
   label: string;
   identity: string;
   score?: number;
-  isWinner?: boolean;
+  isAiWinner?: boolean;
 }) {
   return (
     <div
@@ -184,23 +252,65 @@ function CornerCard({
         flex: 1,
         flexDirection: "column",
         alignItems: "center",
-        padding: 32,
-        borderRadius: 24,
-        border: `3px solid ${isWinner ? color : "rgba(255,255,255,0.15)"}`,
-        background: isWinner ? `${color}11` : "rgba(255,255,255,0.04)",
+        padding: 26,
+        borderRadius: 20,
+        border: `3px solid ${isAiWinner ? color : "rgba(255,255,255,0.15)"}`,
+        background: isAiWinner ? `${color}11` : "rgba(255,255,255,0.04)",
       }}
     >
-      <div style={{ display: "flex", fontSize: 20, color: "rgba(255,255,255,0.5)", textTransform: "uppercase" }}>
+      <div style={{ display: "flex", fontSize: 18, color: "rgba(255,255,255,0.5)", textTransform: "uppercase" }}>
         {label}
       </div>
-      <div style={{ display: "flex", fontSize: 36, fontWeight: 800, marginTop: 12, textAlign: "center" }}>
+      <div style={{ display: "flex", fontSize: 32, fontWeight: 800, marginTop: 10, textAlign: "center" }}>
         {identity}
       </div>
       {score !== undefined && (
-        <div style={{ display: "flex", fontSize: 56, fontWeight: 900, color, marginTop: 8 }}>
+        <div style={{ display: "flex", fontSize: 48, fontWeight: 900, color, marginTop: 6 }}>
           {score.toFixed(1)}
         </div>
       )}
+    </div>
+  );
+}
+
+function ResultBox({
+  label,
+  winner,
+  winnerColor,
+  detail,
+}: {
+  label: string;
+  winner: string;
+  winnerColor: string;
+  detail: string;
+}) {
+  return (
+    <div
+      style={{
+        display: "flex",
+        flex: 1,
+        flexDirection: "column",
+        padding: 18,
+        borderRadius: 16,
+        background: "rgba(255,255,255,0.04)",
+        border: "1px solid rgba(255,255,255,0.1)",
+      }}
+    >
+      <div style={{ display: "flex", fontSize: 18, color: "rgba(255,255,255,0.55)" }}>{label}</div>
+      <div
+        style={{
+          display: "flex",
+          fontSize: 44,
+          fontWeight: 900,
+          color: winnerColor,
+          marginTop: 4,
+        }}
+      >
+        {winner}
+      </div>
+      <div style={{ display: "flex", fontSize: 16, color: "rgba(255,255,255,0.55)", marginTop: 2 }}>
+        {detail}
+      </div>
     </div>
   );
 }
