@@ -1,0 +1,231 @@
+// REBUT — Prisma 스키마
+// docs/00_CONCEPT.md, docs/01_MVP_SPEC.md 참고
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// Prisma 7: connection URL은 prisma.config.ts 의 datasource.url 에서 관리.
+// 런타임에서는 src/lib/prisma.ts 가 PrismaPg 어댑터로 연결한다.
+datasource db {
+  provider = "postgresql"
+}
+
+// ────────────────────────────────────────────────────────────
+// User & Auth (NextAuth.js v5 + Credentials Provider)
+// ────────────────────────────────────────────────────────────
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  nickname      String    @unique
+  passwordHash  String
+  emailVerified DateTime?
+  image         String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // 전적
+  wins          Int       @default(0)
+  losses        Int       @default(0)
+
+  // 심판 정체성 (AI 식별 정확도)
+  judgeCorrect  Int       @default(0)
+  judgeTotal    Int       @default(0)
+
+  accounts      Account[]
+  sessions      Session[]
+
+  @@index([nickname])
+}
+
+// NextAuth.js 표준 모델
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?  @db.Text
+  access_token      String?  @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?  @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// ────────────────────────────────────────────────────────────
+// 데일리 매치 시스템 (Topic / Submission / Match / Vote)
+// ────────────────────────────────────────────────────────────
+
+model Topic {
+  id            String      @id @default(cuid())
+  title         String
+  description   String?     @db.Text
+  scheduledDate DateTime    // 매치 진행 날짜 (해당일 20:00 자동 활성화)
+  status        TopicStatus @default(SCHEDULED)
+  createdAt     DateTime    @default(now())
+
+  submissions   Submission[]
+  matches       Match[]
+
+  @@index([scheduledDate])
+  @@index([status])
+}
+
+enum TopicStatus {
+  SCHEDULED       // 예약됨
+  COLLECTING      // 입론 수집 중 (20:00 ~ 20:15)
+  MATCHING        // 매칭 진행 중 (20:15)
+  REBUTTING       // 반박 작성 중 (20:15 ~ 20:30)
+  VOTING          // 시민 평가 중 (20:30 ~ 22:00)
+  CLOSED          // 종료 (22:00 이후)
+}
+
+// AI 페르소나 봇 (5종)
+model Bot {
+  id           String   @id @default(cuid())
+  personaName  String   @unique  // "혁명가봇", "검사봇", ...
+  personaType  String              // "revolutionary", "prosecutor", "fact-bomber", "emotional", "negotiator"
+  systemPrompt String   @db.Text
+  modelKey     String              // "openai:gpt-5-mini", "google:gemini-2.5-flash", ...
+  wins         Int      @default(0)
+  losses       Int      @default(0)
+  createdAt    DateTime @default(now())
+
+  submissions  Submission[]
+}
+
+// 입론 (Submission) — 사용자 OR 봇이 작성
+model Submission {
+  id                 String         @id @default(cuid())
+  topicId            String
+  topic              Topic          @relation(fields: [topicId], references: [id])
+
+  // 작성자: User 또는 Bot 중 하나 (XOR — 둘 다 null 이거나 둘 다 채워지면 안 됨, 앱 레이어 보장)
+  authorType         AuthorType
+  userId             String?
+  botId              String?
+  bot                Bot?           @relation(fields: [botId], references: [id])
+  // (User 관계는 정체 추론 부담 줄이기 위해 의도적으로 직접 관계 미설정;
+  //  필요 시 userId 로 별도 조회. 향후 정체 공개 후 join 필요해지면 추가.)
+
+  content            String         @db.Text  // 60초 입론, 최대 500자
+  toneCheckPassed    Boolean        @default(false)
+  toneCheckNotes     String?        @db.Text
+
+  createdAt          DateTime       @default(now())
+
+  blueOfMatches      Match[]        @relation("BlueSubmission")
+  redOfMatches       Match[]        @relation("RedSubmission")
+
+  @@index([topicId, authorType])
+  @@index([botId])
+}
+
+enum AuthorType {
+  USER
+  BOT
+}
+
+// 매치 (1쌍의 입론 + 1쌍의 반박)
+model Match {
+  id                  String      @id @default(cuid())
+  topicId             String
+  topic               Topic       @relation(fields: [topicId], references: [id])
+
+  blueSubmissionId    String
+  blueSubmission      Submission  @relation("BlueSubmission", fields: [blueSubmissionId], references: [id])
+  redSubmissionId     String
+  redSubmission       Submission  @relation("RedSubmission", fields: [redSubmissionId], references: [id])
+
+  status              MatchStatus @default(PAIRED)
+
+  // 반박 (반박은 입론의 반대쪽에 해당하는 작성자가 작성)
+  blueRebuttal        String?     @db.Text
+  redRebuttal         String?     @db.Text
+
+  // AI 심판 결과 (JSON: { blue: {logic, impact, tone, total}, red: {...}, winner, oneLiner })
+  aiVerdict           Json?
+  aiVerdictAt         DateTime?
+
+  // 시민 평가 집계 (revealedAt 이후 계산)
+  blueVoteCount       Int         @default(0)
+  redVoteCount        Int         @default(0)
+
+  revealedAt          DateTime?   // 정체 공개 시점
+
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
+
+  votes               Vote[]
+  rematchRequests     RematchRequest[]
+
+  @@index([topicId, status])
+}
+
+enum MatchStatus {
+  PAIRED        // 페어링 완료, 반박 대기
+  REBUTTING     // 반박 작성 중
+  JUDGING       // AI 심판 채점 중
+  VOTING        // 시민 평가 중
+  CLOSED        // 종료 + 정체 공개
+}
+
+// 시민 평가
+model Vote {
+  id           String     @id @default(cuid())
+  matchId      String
+  match        Match      @relation(fields: [matchId], references: [id])
+  voterId      String     // User.id
+  choice       VoteChoice
+  comment      String?    @db.Text
+  watchTimeMs  Int        // 시청 시간 (어뷰징 가드)
+  createdAt    DateTime   @default(now())
+
+  // 심판 정체성: 평가 후 정체 공개 시 정답이었는지 기록
+  guessedBlueIsAi  Boolean?
+  guessedRedIsAi   Boolean?
+
+  @@unique([matchId, voterId])  // 매치당 1표
+  @@index([matchId])
+}
+
+enum VoteChoice {
+  BLUE
+  RED
+}
+
+// 복수전 요청
+model RematchRequest {
+  id            String   @id @default(cuid())
+  requesterId   String   // User.id (도전자)
+  targetUserId  String?  // 상대가 인간일 때만 (봇이면 null)
+  originMatchId String
+  originMatch   Match    @relation(fields: [originMatchId], references: [id])
+  fulfilledAt   DateTime?  // 다음 매치에서 실제로 성사되면 기록
+  createdAt     DateTime @default(now())
+
+  @@index([requesterId, fulfilledAt])
+}

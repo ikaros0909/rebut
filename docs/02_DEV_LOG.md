@@ -1,0 +1,611 @@
+# 개발 로그
+
+> 개발 중 결정, 변경, 막힌 지점, 해결 방법을 시간순으로 기록.  
+> "왜 이렇게 만들었지?" 질문이 나올 때 가장 먼저 보는 문서.
+
+---
+
+## 작성 규칙
+- 새 결정 / 변경 / 막힌 지점이 생기면 **즉시** 추가
+- 날짜 + 한 줄 요약 + 본문
+- 컨셉 위배 가능성이 있는 결정은 [`00_CONCEPT.md`](./00_CONCEPT.md) §9의 5가지 질문을 거쳤는지 명시
+
+---
+
+## 2026-05-28 — 프로젝트 시작
+
+### 컨셉 합의
+5라운드의 비판적 토론을 거쳐 v6 (튜링 아레나) 컨셉 확정.
+원안의 "AI vs 인간 토론"에서 **"정체 숨김 + 매치 후 공개"** 메커니즘으로 진화.
+
+핵심 약속: **Tell AI From Human** (AI를 이기는 게 아니라 분간하는 게임)
+
+### 문서 구조
+- `00_CONCEPT.md` — 변하지 않는 헌법
+- `01_MVP_SPEC.md` — 4주 빌드 스펙
+- `02_DEV_LOG.md` — 이 문서 (진행 로그)
+
+### 핵심 결정 사항
+| 항목 | 결정 | 메모 |
+|---|---|---|
+| DB | 로컬 PostgreSQL (사용자 설치 완료) | 사용자가 `.env`에 직접 `DATABASE_URL` 입력 |
+| 인증 | NextAuth.js v5 (Auth.js) | 이메일+비밀번호로 시작, 소셜은 후속 |
+| AI | OpenAI + Google Gemini (사용자 키 보유) | 사용자가 `.env`에 직접 키 입력. 봇별로 모델 분산 |
+| 패키지 매니저 | pnpm | |
+| UI | Tailwind + shadcn/ui | |
+| 배포 | 미정 (개발은 로컬) | |
+
+### 컨셉상 추가 결정
+**봇마다 다른 LLM을 쓴다.** 이유: 응답 패턴 단일화 방지 → 사용자가 패턴 학습으로 봇 식별하는 것 차단. `lib/ai/provider.ts` 추상화 레이어로 호출.
+
+### Day 1 진행 — Foundation 완료
+- ✅ Node 22.14 / pnpm 10.13 확인
+- ✅ Next.js **16.2.6** + React 19.2 + Tailwind v4 + TypeScript 스캐폴딩
+  - 폴더명이 대문자 "Rebut"이라 npm naming 위반 → 임시 폴더 `rebut-tmp`로 스캐폴드 후 이동
+- ✅ 의존성 설치
+  - 런타임: `@prisma/client`, `next-auth@beta(v5)`, `@auth/prisma-adapter`, `openai`, `@google/generative-ai`, `bcryptjs`, `zod`, `date-fns`
+  - 개발: `prisma`, `tsx`
+- ✅ `package.json` 스크립트 추가: `prisma:gen`, `prisma:mig`, `prisma:studio`, `prisma:reset`, `db:seed`
+- ✅ `.env.example` 작성 — 사용자가 `.env` 채워야 함
+- ✅ `.gitignore`에 `!.env.example` 추가
+- ✅ Prisma 스키마 작성 (`prisma/schema.prisma`)
+  - User / Account / Session / VerificationToken (NextAuth)
+  - Topic + TopicStatus enum
+  - Bot (AI 페르소나 5종 메타데이터)
+  - Submission + AuthorType enum (USER | BOT)
+  - Match + MatchStatus enum
+  - Vote + VoteChoice enum (시청 시간 검증 필드 포함, AI 식별 추측 필드 포함)
+  - RematchRequest
+- ✅ Prisma 클라이언트 싱글톤 (`src/lib/prisma.ts`)
+- ✅ `CLAUDE.md` — 향후 Claude 세션이 항상 `docs/` 먼저 읽도록 가이드
+
+### 다음 단계 — 사용자 대기
+1. ⏸️ 사용자가 `.env.example` → `.env` 복사 후 값 채워야 함:
+   - `DATABASE_URL` (로컬 PostgreSQL 접속 정보)
+   - `AUTH_SECRET` (랜덤 문자열)
+   - `OPENAI_API_KEY`, `GOOGLE_API_KEY`
+2. 그 후 `pnpm prisma:mig --name init` 으로 초기 마이그레이션
+3. NextAuth v5 설정 (`auth.ts`)
+4. 회원가입 / 로그인 페이지
+5. 어드민용 Topic 등록 페이지
+
+### 기록할 만한 결정
+- **Match.aiVerdict 는 JSON 컬럼**으로 저장 — 점수 구조가 진화할 수 있어 유연성 우선
+- **Vote 모델에 guessedBlueIsAi/guessedRedIsAi** 추가 — 심판 정체성 시스템(컨셉 §5)을 위한 데이터 수집
+- **RematchRequest.targetUserId 는 nullable** — 상대가 봇이면 다음날 같은 봇으로 매칭 가능
+- **Bot.modelKey 는 문자열** ("openai:gpt-5-mini" 형식) — AI 추상화 레이어가 파싱
+
+### Prisma 7 Breaking Change 대응
+첫 마이그레이션 시도에서 발견: **Prisma 7에서는 `datasource db { url = env("DATABASE_URL") }` 패턴이 제거됨.**
+
+대응:
+1. `prisma/schema.prisma` 의 `datasource db` 에서 `url` 줄 제거 (provider 만 남김)
+2. `prisma.config.ts` 신규 생성 — `defineConfig({ datasource: { url: process.env.DATABASE_URL } })`
+3. `@prisma/config` 가 `.env` 를 자동 로드하지 않음 → `process.loadEnvFile()` (Node 20.6+) 으로 직접 로드
+4. PrismaClient 도 `adapter` 필수 → `@prisma/adapter-pg` + `pg` 설치 → `src/lib/prisma.ts` 가 `PrismaPg` 어댑터로 연결
+5. 추가 패키지: `@prisma/adapter-pg`, `pg`, `@types/pg`
+
+또한 `pnpm config set --location project` 가 잘못된 `pnpm-workspace.yaml` 을 만들어 install 깨짐 — 삭제 후 `package.json` 의 `pnpm.onlyBuiltDependencies` 로 통일.
+
+### Tailwind v4 메모
+스캐폴딩이 Tailwind **v4** (`@tailwindcss/postcss`) 로 됐다. v3 와 차이:
+- `tailwind.config.js` 없음 (PostCSS 기반)
+- `globals.css` 에서 `@import "tailwindcss"` 로 사용
+- shadcn/ui 설치 시 v4 호환 옵션 필요할 수 있음 — 설치 시점에 확인
+
+### Windows + pnpm symlink + Turbopack 충돌
+첫 `pnpm dev` 시도에서 다음 에러:
+> Error: Next.js inferred your workspace root, but it may not be correct.
+> We couldn't find the Next.js package (next/package.json) from the project directory: D:\DevRoot\rebut\src\app
+
+원인 분석:
+- pnpm 기본값(`node-linker=isolated`)은 `node_modules/next` 를 `node_modules/.pnpm/next@.../node_modules/next` 로 **junction**(Windows 디렉터리 심볼릭링크)으로 연결.
+- Next.js 16 의 Turbopack 은 Rust 기반 파일 해석기에서 Windows junction 을 일관되게 follow 하지 못해 `next/package.json` 해석 실패.
+- 부수적으로 Turbopack 이 경로를 소문자로 정규화 (`D:\DevRoot\rebut`) 하는 것도 관찰됐지만 핵심 원인은 symlink.
+
+해결:
+- `.npmrc` 에 `node-linker=hoisted` 추가 → `node_modules/` 에 실제 파일 직접 배치
+- `node_modules` 삭제 후 재설치 → Prisma 클라이언트 재생성
+- 결과: `pnpm dev` 성공, `GET / → HTTP 200`
+
+남은 메모:
+- "Slow filesystem detected" 경고 발생 (D 드라이브) — 무시 가능
+- hoisted 방식은 디스크 사용량은 더 크지만 호환성 ↑
+- `next.config.ts` 의 `turbopack.root` 임시 설정은 제거 (불필요)
+
+### 동작 확인 (2026-05-28 첫 스모크 테스트)
+- ✅ `pnpm prisma:mig --name init` 성공 → `prisma/migrations/20260528005135_init/migration.sql` 생성
+- ✅ `pnpm dev` 성공 (Next.js 16.2.6 / Turbopack)
+- ✅ `GET http://localhost:3000/` → HTTP 200 (기본 Next.js 페이지)
+
+### Foundation 완료. 다음: NextAuth v5 설정 + 회원가입/로그인
+
+---
+
+## 2026-05-28 — Week 1, 인증 구축
+
+### 결정
+- **세션 전략**: JWT only (Credentials Provider + JWT). PrismaAdapter 는 V2 OAuth 추가 시 도입.
+- **회원가입 흐름**: 별도 `/api/auth/sign-up` 엔드포인트 (Credentials 는 가입 자체를 제공 안 함). 가입 직후 `signIn()` 자동 호출 → 홈으로.
+- **shadcn/ui 는 보류**: 인증 폼은 raw Tailwind 로 빠르게. 매치 페이지(복잡 UI) 진입 시 도입.
+- **UI 톤**: 다크 무대 톤 고정 (`bg-black`). 컨셉이 "정체 숨김 + 공개"이므로 어두운 무대 메타포 강화.
+- **검증 라이브러리**: zod v4. Korean 메시지로 작성.
+
+### 빌드된 것
+| 파일 | 역할 |
+|---|---|
+| `src/lib/validations/auth.ts` | zod 스키마 (signUp/signIn), 닉네임 한글/영문/숫자/_ |
+| `src/lib/auth.ts` | Auth.js v5 설정 (Credentials + JWT, jwt/session 콜백에 id/nickname 박음) |
+| `src/types/next-auth.d.ts` | Session/JWT 타입 확장 |
+| `src/app/api/auth/[...nextauth]/route.ts` | NextAuth handlers re-export |
+| `src/app/api/auth/sign-up/route.ts` | 가입 API (bcrypt hash + 중복 처리) |
+| `src/app/(auth)/layout.tsx` | 다크 무대 톤 인증 레이아웃 |
+| `src/app/(auth)/sign-in/page.tsx` | 로그인 폼 (Suspense + useSearchParams callbackUrl) |
+| `src/app/(auth)/sign-up/page.tsx` | 가입 폼 + 자동 로그인 |
+| `src/components/session-provider.tsx` | SessionProvider 래퍼 |
+| `src/app/layout.tsx` | 메타데이터 한국어화, Providers 주입 |
+| `src/app/globals.css` | 다크 톤 고정 |
+| `src/app/page.tsx` | 홈 — 로그인 상태 분기, 로그아웃은 server action |
+
+### 발견한 이슈
+- **Prisma 7 P2002 `meta.target` 형식이 불안정**: string[] / string / undefined 가 환경마다 다름. 닉네임 dup인지 이메일 dup인지 정확히 가리려 message 텍스트 파싱까지 시도했지만 메시지에 "nickname" 이 항상 포함되는 듯해 신뢰 불가.
+  - 임시 처리: 통합 메시지 "이미 사용 중인 이메일 또는 닉네임 입니다." + console.error 로 진단 정보 보존.
+  - 향후 개선안: 가입 전 사전 조회 (`findFirst({ where: { OR: [{email}, {nickname}] } })`) 로 정확한 필드 안내. UX 위해 V1.1 에서 적용.
+
+### 스모크 테스트 결과 (curl)
+- ✅ `GET /` → 200 (signed out)
+- ✅ `GET /sign-up`, `/sign-in` → 200
+- ✅ `POST /api/auth/sign-up` (정상) → 201, user 반환
+- ✅ 중복 가입 차단 → 409
+- ✅ Validation 실패 → 400, fieldErrors 동봉
+- ✅ `POST /api/auth/callback/credentials` → 302 (Auth.js redirect)
+- ✅ `GET /api/auth/session` (로그인 후) → user.id, user.nickname 포함
+
+### Week 1 진행률
+- ✅ Next.js + Prisma + Postgres 세팅
+- ✅ User 모델 + 회원가입/로그인
+- ⏸ Topic 모델 + 어드민 입력 화면 (다음 작업)
+- ⏸ 봇 5종 프롬프트 정의 + AI provider 추상화
+
+### 다음 단계
+1. AI provider 추상화 레이어 (`src/lib/ai/provider.ts`) — OpenAI/Gemini 통합 호출
+2. 봇 5종 시드 (혁명가/검사/팩트폭격/감성/협상가) — `prisma/seed.ts`
+3. Topic 모델 등록 API + 어드민 페이지 (간단한 화면)
+4. (사용자 확인 후) AI 톤 검수 프롬프트 작성
+
+---
+
+## 2026-05-28 — Week 1, AI provider 추상화 + 봇 시드
+
+### 결정
+- **modelKey 포맷**: `"provider:model"` (예: `"openai:gpt-5-mini"`). DB 컬럼이 단순 문자열이라 페르소나/모델 매핑이 시드/어드민 화면에서 자유로움.
+- **provider 5종**: `openai`, `google`, `mock` (+ 향후 `anthropic`, `xai` 등 손쉽게 추가 가능)
+- **mock 모드**: `USE_MOCK_AI=true` 전역 스위치. seed/CI/UI 흐름 테스트 시 비용 0.
+- **페르소나-모델 의도적 분산** (2026-05-28 갱신: 구형 `gpt-4o-mini` / sunset 예정 `gemini-1.5-flash` 제거. 모델 분산 2종 → 4종으로 강화):
+  | 페르소나 | 모델 | 이유 |
+  |---|---|---|
+  | 혁명가봇 | openai:gpt-5-mini | 강한 도덕적 호소, 최신 OpenAI |
+  | 검사봇 | google:gemini-2.5-flash | 분석적 토널리티, 최신 Gemini |
+  | 팩트폭격봇 | openai:gpt-4.1-mini | 짧고 강한 응답, OpenAI 내 다른 어투 |
+  | 감성봇 | google:gemini-2.0-flash | 부드러운 결, Gemini 내 다른 세대 |
+  | 협상가봇 | openai:gpt-5-mini | 양면적 톤 |
+  → 모델 분산이 핵심: 사용자가 "GPT 특유 어투"로 봇 식별하는 걸 차단
+- **휴머나이즈 공통 지침** (`HUMANIZE_SUFFIX`): 모든 페르소나 system prompt 끝에 붙음. 대화체 어미·약간의 입말·완벽 구조 금지·욕설 금지·정치/시사 회피·200~400자 분량.
+
+### 빌드된 것
+| 파일 | 역할 |
+|---|---|
+| `src/lib/ai/types.ts` | `ChatRequest/Response`, `parseModelKey()` |
+| `src/lib/ai/openai.ts` | OpenAI 어댑터 (지연 클라이언트 초기화) |
+| `src/lib/ai/gemini.ts` | Google Gemini 어댑터 (history → sendMessage 분해) |
+| `src/lib/ai/mock.ts` | 결정적 가짜 응답 (seed 기반 의사난수) |
+| `src/lib/ai/provider.ts` | `chat(modelKey, req)` 단일 진입점 |
+| `src/lib/ai/personas.ts` | 5종 페르소나 정의 + `findPersona()` |
+| `prisma/seed.ts` | 봇 5종 upsert + 샘플 주제 1개 |
+| `scripts/test-ai.ts` | CLI 스모크 (`pnpm tsx scripts/test-ai.ts`) |
+
+### 스모크 테스트 결과
+- ✅ `pnpm db:seed` — 봇 5종 + 주제 1개 정상 시드
+- ✅ `USE_MOCK_AI=true pnpm tsx scripts/test-ai.ts` — 5개 페르소나 모두 호출 성공, 결정적 가짜 응답 반환
+
+### 미확인 (사용자 결정 필요)
+- ⏸ 실제 OpenAI / Gemini API 호출 검증 — 소액이지만 비용 발생. 사용자가 OK 하면 `USE_MOCK_AI=false` 로 재실행해 5개 봇 실제 응답 한 번 점검.
+
+---
+
+## 2026-05-28 — 로그인 보안 / NextAuth host 신뢰 이슈 해결
+
+### 사건
+사용자가 `http://10.2.2.30:3000/sign-in` 으로 접근 → 로그인 버튼이 무반응 → 폼이 GET 으로 fallback 되어 URL 에 **`?email=...&password=testpass123`** 그대로 노출. 비밀번호가 브라우저 히스토리·서버 access log·proxy log 에 평문으로 남는 심각한 사고.
+
+### 근본 원인 2개
+1. **`AUTH_TRUST_HOST` 미설정**: NextAuth v5 는 비표준 host (IP, 원격, 프록시 뒤) 의 callback 을 기본 거부. `/api/auth/callback/credentials` 가 무응답 → `signIn()` 결과 이상 → 버튼이 죽은 것처럼 보임.
+2. **`<form>` 기본 method 가 GET**: `onSubmit` 핸들러가 어떤 이유로든 실행되지 않으면 (hydration 실패, JS 오류, 디바이스 이슈) HTML 표준대로 GET submit 되어 모든 input value 가 query string 으로 노출됨. password input 도 예외 없음 — 이게 진짜 위험.
+
+### 조치
+- `.env` 에 `AUTH_TRUST_HOST=true`, `AUTH_URL="http://10.2.2.30:3000"` 추가
+- `AUTH_SECRET` 을 약한 문자열에서 32바이트 base64 랜덤으로 교체
+- [`src/app/(auth)/sign-in/page.tsx`](../src/app/(auth)/sign-in/page.tsx) 와 [`src/app/(auth)/sign-up/page.tsx`](../src/app/(auth)/sign-up/page.tsx) 의 `<form>` 에 `method="post"` 명시 → JS 죽어도 password 가 URL 로 새지 않음 (방어 심층화)
+- `.env.example` 에 `AUTH_TRUST_HOST` 설명 추가
+
+### 컨셉 영향
+영향 없음. 인증 인프라만 수정. 매치 메커니즘은 그대로.
+
+### 후속 권장
+- 이미 노출된 `testpass123` 패스워드는 즉시 변경 (테스트 계정이라면 무시)
+- 운영 배포 시 HTTPS 강제 + `AUTH_URL` 을 https 로 변경 필요
+
+### 후속 진단 — 진짜 원인은 `allowedDevOrigins` 누락
+첫 조치 후에도 로그인 무반응 지속. 서버 로그에서 `POST /sign-in 200` 관측 → `signIn()` 이 호출됐다면 `/api/auth/callback/credentials` 로 가야 하는데 페이지 자체로 POST 됨 → **클라이언트 hydration 자체가 실패**한 결정적 증거.
+
+Next.js 16 부터는 IP / LAN 호스트 (`10.2.2.30:3000`) 에서 dev 서버에 접근하면 `next.config.ts` 의 `allowedDevOrigins` 에 명시하지 않은 origin 의 RSC payload / HMR 자원 요청을 차단한다. 클라이언트 컴포넌트 JS 가 로드되지 않아 onSubmit 핸들러가 붙지 않음 → 폼은 native POST 로 fallback → 페이지 URL 로 그냥 POST.
+
+조치:
+- [`next.config.ts`](../next.config.ts) 에 `allowedDevOrigins: ["10.2.2.30", "10.2.2.*", "localhost", "127.0.0.1"]` 추가
+- 앞서 추가했던 `<form action="/sign-in">` / `<form action="/sign-up">` 제거 — fallback 시 페이지로 POST 가 가버려 "새로고침된 듯 보이지만 인증 실패" 라는 더 혼란스러운 UX 가 됨. `method="post"` 만 남겨도 password URL 노출 방지는 동일.
+- dev 서버 재시작 필수 (next.config 변경은 hot reload 안 됨).
+
+교훈: Next 16 의 `allowedDevOrigins` 는 단순한 dev 편의 옵션이 아니라 LAN 환경에서 **클라이언트 컴포넌트가 동작하기 위한 필수 조건**. 누락 시 "JS 가 죽은 것처럼" 보이는 매우 헷갈리는 증상이 나옴.
+
+---
+
+## 2026-05-28 — Week 1·2, 첫 vertical slice 완성
+
+### 결정
+- **어드민 권한**: env var `ADMIN_EMAILS` (콤마 구분 화이트리스트). DB 컬럼·마이그레이션 불필요. MVP 단계에서 충분, V2 에서 RBAC 도입 가능.
+- **`/today` 의 활성 주제 정책**: "오늘 또는 가장 가까운 미래의 SCHEDULED/COLLECTING/REBUTTING/VOTING 주제 1개". 시간 정밀 진행은 스케줄러 도입 후 정교화.
+- **입론 정책**: 50자 ~ 500자, 1인 1입론(당일), 60초 카운트다운(첫 입력 시점부터).
+- **AI 톤 검수**: 사전 게이트. 거부 시 422 + 사유 반환. mock 모드에서는 휴리스틱 욕설 단어 차단.
+- **에러 핸들링 일관화**: `HttpError(status, message)` + `errorResponse()` 헬퍼로 admin API 에러 응답 통일.
+
+### 빌드된 것
+| 파일 | 역할 |
+|---|---|
+| `src/lib/authz.ts` | `isAdminEmail()`, `requireAdmin()`, `HttpError` |
+| `src/lib/ai/moderation.ts` | `moderateContent(text)` — 사전 톤 게이트 |
+| `src/lib/validations/topic.ts` | zod `createTopicSchema` |
+| `src/lib/validations/submission.ts` | zod `submissionSchema` (50~500자) |
+| `src/lib/topics.ts` | `getActiveTopic()` — 오늘의 주제 결정 로직 |
+| `src/app/api/admin/topics/route.ts` | Topic CRUD (GET/POST) |
+| `src/app/api/topics/[topicId]/submissions/route.ts` | 입론 제출 API |
+| `src/app/admin/layout.tsx` | 어드민 가드 + 헤더 |
+| `src/app/admin/topics/page.tsx` | 주제 목록 (server component) |
+| `src/app/admin/topics/create-form.tsx` | 주제 등록 폼 (client) |
+| `src/app/today/page.tsx` | "오늘의 주제" + 입론 분기 |
+| `src/app/today/submission-form.tsx` | 60초 타이머 + 입론 폼 |
+| `src/app/page.tsx` | 홈에 "오늘의 매치로" 진입 추가 |
+
+### 종단간 스모크 테스트 (10개 시나리오 모두 통과)
+- ✅ 로그인 / 세션 / 어드민 권한 확인
+- ✅ 주제 목록 조회 / 등록
+- ✅ `/today` 페이지 200
+- ✅ 입론 제출 (정상) → 201
+- ✅ 중복 입론 차단 → 409
+- ✅ 50자 미만 validation → 400 (fieldErrors)
+- ✅ 욕설 톤 검수 거부 → 422 + reason
+- ✅ 비-어드민 사용자가 admin endpoint → 403
+
+### Week 진행 상황
+- ✅ Week 1: Next.js + Prisma + Postgres + User/Auth + Topic + Bot personas
+- 🔄 Week 2 일부 시작: 입론 작성 + AI 톤 검수
+- ⏸ Week 2 나머지: 매칭 엔진 + 봇 자동 투입 + 반박 작성 + AI 심판
+
+### 다음 단계 (Week 2 본격)
+1. **매칭 엔진** — 입론 제출자들 페어링, 부족분 봇 5종으로 채움
+2. **봇 입론/반박 생성** — 매칭 시점에 봇들이 자동으로 입론 작성
+3. **반박 작성 흐름** — 페어링 후 반대편에게 60초 반박 요청
+4. **AI 심판 채점** — 논리/임팩트/톤 3지표 + JSON aiVerdict 저장
+
+또는 우선순위 따라 **AI 심판 + 결과 카드** 부터 만들고 매칭은 수동으로 데모해도 됨.
+
+---
+
+## 2026-05-28 — Week 2, 매칭 엔진 + 봇 자동 투입
+
+### 결정
+- **매칭 알고리즘은 순수 함수** (`src/lib/matching.ts`): DB/LLM 없이 입력만으로 결정. 단위 스모크 (`scripts/test-matching.ts`) 로 비율 검증.
+- **비율 강제 정책** (DEFAULT_MATCHING_CONFIG): `totalTarget=9`, `aiAiTarget=1`, `humanHumanMax=3`.
+  - 인간이 부족하면 매치 수가 자동으로 줄어듦. 인간 0명이어도 절대 BOT_BOT 으로만 9매치 채우지 않음 (컨셉 보호).
+- **봇 페르소나 배정**: round-robin + 시드 jitter. 같은 봇이 한 라운드에 여러 번 등장 가능 (실제 사용자 풀에선 자연스러움).
+- **stance(찬/반) 미요구**: 사용자 입론 폼에 stance 입력란 없음. 봇은 50% 확률로 stance 선택. → 매칭은 stance와 무관, 컨셉(튜링 게임)은 stance와 무관.
+- **봇 입론 병렬 생성**: `Promise.all` 로 슬롯 수만큼 동시 LLM 호출. mock 모드에서 100~300ms 내 완료.
+- **멱등성 보장**: 같은 topic 에 이미 매치가 있으면 매칭 재실행 거부.
+
+### 빌드된 것
+| 파일 | 역할 |
+|---|---|
+| `src/lib/matching.ts` | 순수 함수 `planMatches()` — 비율 강제 페어링 |
+| `src/lib/bot-runner.ts` | `createBotOpeningSubmission()`, `createBotRebuttal()` |
+| `src/lib/matching-runner.ts` | `runMatchingForTopic()` — DB+LLM 통합 실행 |
+| `src/app/api/admin/topics/[topicId]/matchings/route.ts` | POST 매칭 트리거 |
+| `src/app/admin/topics/[topicId]/page.tsx` | 주제 상세 (입론 + 매치 목록 + 정체 표시 — 어드민만) |
+| `src/app/admin/topics/[topicId]/matching-trigger.tsx` | 매칭 시작 버튼 (확인 다이얼로그 포함) |
+| `src/app/admin/topics/page.tsx` | 목록 → 상세 링크 추가 |
+| `scripts/test-matching.ts` | 알고리즘 단위 스모크 (K=0,1,2,3,4,6,10) |
+
+### 매칭 알고리즘 검증 (스모크 결과)
+```
+config: totalTarget=9, aiAiTarget=1, humanHumanMax=3
+[인간 0명          ] total=1  HH=0  HB=0  BB=1
+[인간 1명          ] total=2  HH=0  HB=1  BB=1
+[인간 2명          ] total=2  HH=1  HB=0  BB=1
+[인간 3명          ] total=3  HH=1  HB=1  BB=1
+[인간 4명          ] total=3  HH=2  HB=0  BB=1
+[인간 6명          ] total=4  HH=3  HB=0  BB=1   ← HH max 도달
+[인간 10명         ] total=8  HH=3  HB=4  BB=1   ← HH max 초과분은 HB로
+```
+모든 케이스에서 비율 가이드라인 (HH≤3, BB≤1) 강제됨.
+
+### 종단간 매칭 스모크 (mock AI)
+- ✅ 2명 사용자 입론 → 매칭 트리거 → 1 HH + 1 BB (봇 입론 2개) = 2매치, 225ms
+- ✅ 재실행 차단 (멱등성)
+- ✅ 어드민 페이지에서 정체 표시 (`🤖 혁명가봇`, `👤 사용자`)
+- ✅ TopicStatus: SCHEDULED → MATCHING → REBUTTING 자동 전환
+
+### 발견한 이슈
+- **인간 0명 매칭 정책**: 알고리즘은 BB 1매치를 만들지만, 실제 UI 트리거 시 `humanCount===0` 이면 버튼 disabled 처리. 향후 스케줄러에서도 동일 가드 필요.
+- **봇 입론이 너무 비슷한 stance**: 봇별 stance 가 random 이라 한 매치에서 양쪽이 같은 stance 잡을 수 있음. 일단 무시 (튜링 게임이 핵심이지 토론 품질이 핵심 아님). V1.1 에서 매치 단위 stance 조정 검토.
+
+### 사용자 손수 패치 (유지)
+- `src/app/(auth)/sign-in.tsx`, `sign-up.tsx`: `<form method="post" action="...">` 명시 — JS 실패 시 password 가 URL query 노출되지 않도록 보안 강화
+- `.env.example`: `AUTH_TRUST_HOST=true` 메모 추가 (IP/원격 host 접근 시 Auth.js v5 callback 거부 회피)
+- `src/lib/ai/personas.ts`: modelKey 를 본인 가용 모델로 업데이트 (gpt-5-mini, gemini-2.5-flash, gpt-4.1-mini, gemini-2.0-flash). DB 동기화는 `pnpm db:seed` 재실행 필요.
+
+### Week 2 진행률
+- ✅ 매칭 엔진 + 봇 자동 투입
+- ⏸ 반박 작성 흐름 (페어링된 매치 → 반대편 60초 반박)
+- ⏸ AI 심판 채점 + 결과 카드
+- ⏸ 시민 평가 + 정체 공개
+
+---
+
+## 2026-05-28 — Week 2, 반박 작성 흐름 (인간 + 봇 자동)
+
+### 결정
+- **봇 반박은 매칭 시점에 batch 생성**: 인간 입론 vs 봇 입론 페어에서 봇 측 반박이 즉시 채워짐. BB 매치는 양쪽 다 채워짐.
+- **인간 반박은 별도 페이지 + 60초 폼**: `/match/[matchId]` 에 본인 입론 + 상대 입론(정체 숨김) + 반박 폼.
+- **매치 상태 자동 전이**: 반박 0개 → PAIRED, 1개 → REBUTTING, 2개 → JUDGING. 매칭러너 끝부분 + 인간 반박 API 양쪽에서 일괄 처리.
+- **정체 보호 컨셉 강화**: 매치 상세 페이지에서 상대 측 카드에 `🎭 정체 숨김` 라벨 + 매치 종료(`revealedAt`) 전엔 authorType/userId/personaName 클라이언트로 전달 금지 (RSC 서버 사용만).
+
+### 빌드된 것
+| 파일 | 역할 |
+|---|---|
+| `src/lib/matching-runner.ts` (확장) | Phase 5 봇 반박 batch + Phase 6 매치 상태 전이 |
+| `src/lib/validations/rebuttal.ts` | zod `rebuttalSchema` (50~500자) |
+| `src/app/api/matches/[matchId]/rebuttals/route.ts` | 인간 반박 제출 API |
+| `src/app/match/[matchId]/page.tsx` | 매치 상세 (본인/상대/관전 모드 분기) |
+| `src/app/match/[matchId]/rebuttal-form.tsx` | 60초 카운트다운 반박 폼 |
+| `src/lib/topics.ts` (수정) | "진행 중 우선 → 가까운 SCHEDULED" 정책 |
+| `src/app/today/page.tsx` (수정) | 매칭 완료 시 본인 매치로 안내 + 반박 상태 분기 |
+
+### 핵심 정책 변경: `getActiveTopic()`
+**문제**: 기존 정책은 `scheduledDate asc` → 시드 주제(과거)가 우선 노출되어 새 주제가 가려짐.
+**수정**: 진행 중 (`COLLECTING/MATCHING/REBUTTING/VOTING`) 주제를 createdAt desc 로 최우선, 없으면 미래 SCHEDULED 중 가장 가까운 것.
+**효과**: 매칭 시작된 주제가 종료될 때까지 `/today` 에 고정됨 → 사용자가 본인 매치를 안정적으로 찾을 수 있음.
+
+### 종단간 반박 스모크 (mock AI)
+- ✅ 2 사용자 입론 + 매칭 → `botRebuttalsCreated: 2` (BB 매치 양쪽 봇 반박 자동 생성)
+- ✅ `/today` 가 진행 중 주제(반박 흐름 테스트 주제)를 정상 노출
+- ✅ `/match/[id]` 반박 폼 페이지 200, 상대 입론은 `🎭 정체 숨김` 으로 노출
+- ✅ 반박 제출 → `{ok:true, bothDone:false}` (HH 매치, 한쪽만 완료)
+- ✅ 중복 반박 차단 → 409 (`이미 반박을 제출했습니다.`)
+- ✅ 사용자2 반박 제출 → `{ok:true, bothDone:true}` → 매치 status = JUDGING 자동 전이
+- ✅ 다른 사람 매치에 반박 시도 → 403 (`이 매치는 본인의 매치가 아닙니다.`)
+
+### 발견한 이슈
+- **이전 dev 서버 좀비 프로세스**: `pnpm dev` 종료 후에도 Next.js dev 서버가 PID 으로 살아있어 다음 실행이 포트 3000 점유 충돌. 해결: `taskkill /PID <pid> /F` 명시 호출 후 재시작. (Windows 한정 이슈, 향후 통합 스크립트 검토.)
+
+### Week 2 진행률 (갱신)
+- ✅ 매칭 엔진 + 봇 자동 투입
+- ✅ 반박 작성 흐름 (인간 + 봇 자동)
+- ⏸ AI 심판 채점 + 결과 카드
+- ⏸ 시민 평가 + 정체 공개
+
+---
+
+## 2026-05-28 — Week 2, AI 심판 + 정체 공개 + 결과 카드
+
+### 결정
+- **AI 심판 모델**: `openai:gpt-4.1-mini` (사용자 보유 모델 중 안정성·비용 균형).
+- **점수 가중치**: 컨셉 §4.⑤ 그대로 — 논리 40 + 임팩트 40 + 톤 20. 총점은 코드 계산 (모델이 계산하지 않음).
+- **승자 결정**: |blue.total - red.total| < 0.5 → DRAW. 그 외 더 높은 쪽 승.
+- **fire-and-forget 패턴**: 반박 API + 매칭러너에서 채점을 await 하지 않음. 사용자는 즉시 응답 받고, 채점은 백그라운드 (1~3초). 다음 페이지 로드 시 결과 확인.
+- **매치 종료 정책**: AI 심판 직후 즉시 `revealedAt = now()` + `status = CLOSED`. 시민 평가는 V1.1 에서 별도 단계로 분리 (VOTING) — MVP 빠른 검증 우선.
+- **전적 자동 업데이트**: 승/무/패 결과를 User.wins/losses, Bot.wins/losses 에 반영. DRAW 는 양쪽 모두 변동 없음.
+- **OG 카드**: 1080×1080 (인스타·SNS 1:1 최적). `next/og` (= `@vercel/og`) 사용. Node runtime (Prisma 7 adapter 가 edge 비호환).
+
+### 빌드된 것
+| 파일 | 역할 |
+|---|---|
+| `src/lib/ai/judge.ts` | `judgeMatch()` — 매치 채점, JSON 응답 파싱, mock fallback, fallback verdict |
+| `src/lib/judge-runner.ts` | `runJudgeForMatch()` — DB 통합 + status CLOSED 전이 + 전적 업데이트 |
+| `src/app/api/matches/[matchId]/rebuttals/route.ts` (수정) | bothDone 시 fire-and-forget 심판 |
+| `src/lib/matching-runner.ts` (수정) | BB 매치는 매칭 직후 즉시 채점 트리거 |
+| `src/app/match/[matchId]/page.tsx` (확장) | CLOSED 뷰: VerdictBanner + 정체 공개 + 점수 카드 + 결과 카드 링크 |
+| `src/app/api/og/match/[matchId]/route.tsx` | OG 결과 카드 (1080×1080 PNG) |
+
+### Satori (next/og) 제약 사항 (배운 것)
+**모든 다자식 div 에 `display: flex` 명시 필수.** 안 그러면 `Error: Expected <div> to have explicit "display: flex"` 로 500.
+- 텍스트 fragment 가 2개 이상이어도 다자식 취급 (예: `{label}{maybe && ' — extra'}`)
+- 단일 문자열 또는 단일 컴포넌트가 아니면 무조건 명시
+- 가장 안전한 방식: **모든 div 에 `display: flex` 추가** (불필요해도 해 안 됨)
+
+### 종단간 심판 스모크 (mock AI)
+- ✅ 매칭 → HH 1 + BB 1 매치. BB 매치는 봇 양쪽 반박 즉시 생성됨 → fire-and-forget 심판 트리거
+- ✅ 사용자1 반박 (HH 매치) → `bothDone:false`
+- ✅ 사용자2 반박 → `bothDone:true` → fire-and-forget 심판 트리거 → 3초 후 매치 페이지에 "AI 심판 판정", "청 승", "정체 공개됨" 모두 노출
+- ✅ OG 카드 응답 → HTTP 200, image/png, 1080×1080, 78KB
+- ✅ 카드 시각 확인 — REBUT 헤더 / 주제 / 청·홍 정체 (👤 사용자) / 점수 (6.8 vs 5.2) / 청 승 / 오늘의 한 줄 인용 모두 정상
+
+### 한 매치의 라이프사이클 완성 (현재 시점)
+```
+[어드민] 주제 등록
+  → [사용자] 입론 (1인 1입론, AI 톤 검수)
+    → [어드민] 매칭 트리거
+      → 봇 입론 자동 생성 (병렬)
+      → 매치 페어링 (HH/HB/BB 비율 강제)
+      → 봇 반박 자동 생성 (병렬)
+      → BB 매치 즉시 심판 (fire-and-forget)
+    → [사용자] 본인 매치 → 60초 반박 (AI 톤 검수)
+      → 양쪽 반박 완료 → 자동 심판 (fire-and-forget)
+    → 정체 공개 + CLOSED + 전적 갱신
+    → 결과 카드 OG 이미지 (SNS 직배포 가능)
+```
+
+### Week 2 진행률 (최종)
+- ✅ 매칭 엔진 + 봇 자동 투입
+- ✅ 반박 작성 흐름 (인간 + 봇 자동)
+- ✅ AI 심판 채점 + 결과 카드
+- ⏸ 시민 평가 (튜링 추측 포함) + 군중 vs AI 의견 불일치
+
+### MVP 핵심 약속 ([`00_CONCEPT.md`](./00_CONCEPT.md) §7) 달성도
+- ✅ 정체 숨김 + 매치 후 공개 (튜링 아레나) — 작동
+- ✅ 60초 텍스트 포맷 — 작동
+- ⏸ 매일 밤 8시 단일 드롭 — 스케줄러 미구현 (어드민 수동 트리거)
+- ⏸ 이중 평가 (AI + 시민) — AI 완료, 시민 미구현
+- ⏸ 복수전 시스템 — 미구현
+- ⏸ 결과 카드 SNS 공유 — 카드 완성, 트위터 공유 버튼 미구현
+
+### 다음 단계 후보
+1. **시민 평가 + 정체 추측** — 컨셉 §5 의 두 번째 정체성 (심판 정확도 랭킹)
+2. **공개 매치 갤러리** — `/match/recent` 등으로 종료된 매치 둘러보기 (관전자 풀 형성)
+3. **복수전 시스템** — RematchRequest 활용, 새벽 2시 리텐션 엔진
+4. **매일 20:00 스케줄러** — node-cron 으로 자동 진행
+5. **SNS 공유 버튼** — 매치 페이지에 트위터·인스타 공유 링크
+
+---
+
+## 2026-05-28 — Week 2, 시민 투표 + 정체 추측 + 공개 갤러리
+
+### 결정
+- **VOTING 단계 도입**: AI 채점 직후 즉시 CLOSED 가 아니라 VOTING 으로 전이 (정체 숨김 유지). 어드민이 매치 종료 트리거 → CLOSED + revealedAt.
+  - **이유**: 정체 공개 전에 시민 평가를 받아야 편향 없는 평가 가능 + 컨셉의 "AI vs 시민 의견 불일치" 가 자연 발생.
+- **시청 시간 검증**: 50초 미만 시 422. 어뷰징 가드.
+- **본인 매치 투표 차단**: 이해충돌 방지 (403).
+- **정체 추측은 옵션**: 누락하면 통계 제외 (전체 통계 왜곡 방지). 추측하면 정답 수만큼 judgeCorrect/judgeTotal 증가.
+- **결과 카드는 V1**: AI 결과만 표시. 시민 결과까지 통합 카드는 V1.1.
+
+### 핵심 흐름 변경
+**Before** (이전): 양쪽 반박 완료 → JUDGING → AI 채점 → CLOSED (즉시 정체 공개)
+**After** (현재):
+```
+양쪽 반박 완료 → JUDGING
+  → AI 채점 (fire-and-forget) → VOTING (정체 숨김 유지)
+    → 시민 투표 + 정체 추측
+      → 어드민 close 트리거
+        → 표 집계 + revealedAt + CLOSED + 전적 갱신 + judgeAccuracy 갱신
+```
+
+### 빌드된 것
+| 파일 | 역할 |
+|---|---|
+| `src/lib/judge-runner.ts` (수정) | status = VOTING (not CLOSED). 전적/judgeAccuracy 갱신 제거 (close 시점으로 이동) |
+| `src/lib/close-runner.ts` | `runCloseForMatch()` — 표 집계 + 전적 + 정체 추측 정확도 갱신 |
+| `src/lib/validations/vote.ts` | zod `voteSchema` + `MIN_WATCH_MS=50_000` |
+| `src/app/api/matches/[matchId]/votes/route.ts` | 시민 투표 API (시청 검증, 본인 차단, 중복 차단) |
+| `src/app/api/admin/matches/[matchId]/close/route.ts` | 어드민 종료 트리거 |
+| `src/app/match/[matchId]/vote-form.tsx` | 시청 카운트다운 + 청/홍 + 정체 추측 + 한 마디 |
+| `src/app/match/[matchId]/page.tsx` (확장) | VOTING/CLOSED 분기, AI vs 시민 dual banner, 불일치 태그 |
+| `src/app/admin/topics/[topicId]/match-close-button.tsx` | VOTING 매치 종료 트리거 (어드민) |
+| `src/app/feed/page.tsx` | 공개 갤러리 — 종료된 매치 카드 목록 (비로그인 접근 가능) |
+| `src/app/page.tsx` (수정) | 홈에 `/feed` 진입 링크 |
+
+### React 19 lint 트러블슈팅
+- `useRef(Date.now())` → `react-hooks/purity` 에러 ("Cannot call impure function during render")
+- 해법: `useRef<number>(0)` 으로 초기화 후 `useEffect` 안에서 `startedAt.current = Date.now()` 설정
+- 교훈: React 19 에서 render 중 impure 호출 (Date.now, Math.random, performance.now 등) 금지. useEffect 안으로 옮길 것.
+
+### 종단간 투표 스모크 (mock AI)
+- ✅ 매칭 → 반박 완료 → AI 채점 → status = VOTING (정체 공개 안 됨)
+- ✅ 제3자(voter1) 투표 (시청 50초 미만) → 422 (`최소 50초 이상...`)
+- ✅ voter1 정상 투표 (시청 60초) → 201
+- ✅ voter1 중복 투표 → 409 (`이미 투표했습니다.`)
+- ✅ 본인 매치 투표 시도 → 403 (`본인이 참여한 매치는 평가할 수 없습니다.`)
+- ✅ 어드민 매치 종료 → `blueVoteCount:1, redVoteCount:0, judgesGraded:1` → CLOSED + revealedAt
+- ✅ `/feed` → HTTP 200, 매치 카드 (정체·점수·논란 태그) 모두 노출
+- ✅ `/match/[id]` CLOSED → AI 심판 + 시민 평가 dual banner, "AI vs 시민 의견 불일치 — 오늘의 논란 매치" 라벨
+
+### Week 2 진행률 (최종)
+- ✅ 매칭 엔진 + 봇 자동 투입
+- ✅ 반박 작성 흐름 (인간 + 봇 자동)
+- ✅ AI 심판 채점 + 결과 카드
+- ✅ 시민 평가 + 정체 추측 + 공개 갤러리 + 종료 트리거
+
+### MVP 핵심 약속 달성도 (재집계)
+- ✅ 정체 숨김 + 매치 후 공개 (튜링 아레나)
+- ✅ 60초 텍스트 포맷
+- ⏸ 매일 밤 8시 단일 드롭 (스케줄러 미구현 — 어드민 수동)
+- ✅ 이중 평가 (AI + 시민) — 작동, 불일치 자동 태그
+- ⏸ 복수전 시스템 (미구현)
+- ⏸ 결과 카드 시민 결과 통합 (V1.1)
+- ⏸ SNS 공유 버튼 (미구현)
+
+### 다음 단계 후보
+1. **복수전** — RematchRequest 활용. 패자 알림 + 다음날 도전장. 컨셉 §4.⑥
+2. **스케줄러** — node-cron 매일 20:00 자동 진행
+3. **결과 카드 v2** — 시민 결과 + 불일치 % 까지 카드에 통합
+4. **SNS 공유** — 트위터/카카오 공유 버튼 + OG 메타 태그
+5. **심판 정체성 랭킹** — `/leaderboard/judges` 등 정체 추측 정확도 TOP
+
+---
+
+## 2026-05-28 — Week 2, 복수전 시스템 (RematchRequest 활용)
+
+### 결정
+- **도전 가능 조건**: 매치 CLOSED + 본인이 패자 또는 무승부. 이긴 사람은 도전 불가 ("진 사람이 복수해야지" 문구).
+- **봇 도전**: targetUserId=null + originMatch 의 상대측 botId 동적 조회. 다음 라운드에서 같은 페르소나봇으로 새 입론 생성 후 페어링.
+- **인간 도전**: targetUserId=상대 userId. 다음 라운드에서 상대도 입론하면 페어링, 안 하면 다음 라운드 대기 (`fulfilledAt=null` 유지).
+- **중복 차단**: 스키마에 unique 제약 없음 (마이그레이션 회피) → API 레이어에서 사전 조회.
+- **매칭 통합 (가장 어려운 부분)**: 매칭러너에 Phase 1.5 `resolveRematches()` 추가. 일반 페어링 전에 도전 우선 처리하고, 사용된 인간 입론은 일반 풀에서 제외.
+
+### 빌드된 것
+| 파일 | 역할 |
+|---|---|
+| `src/app/api/matches/[matchId]/rematch/route.ts` | 도전장 보내기 API (CLOSED + 패자/무승부 검증) |
+| `src/app/match/[matchId]/rematch-button.tsx` | 매치 페이지의 🥊 복수전 신청 버튼 (이미 보냈는지 표시) |
+| `src/app/match/[matchId]/page.tsx` (수정) | CLOSED + canRematch 조건에서 버튼 노출 |
+| `src/lib/matching-runner.ts` (확장) | `resolveRematches()` Phase 1.5, 봇/인간 도전 모두 자동 페어링, `rematchesFulfilled` 통계 |
+| `src/app/today/page.tsx` (수정) | 받은 도전 수 표시 — "🥊 받은 도전 N건. 입론하면 우선 매칭" |
+
+### 종단간 복수전 스모크 (mock AI)
+- Round 1 setup: tester01 단독 입론 → 매칭 → tester01 vs 검사봇 (HB) + 봇 1 vs 봇 1 (BB)
+- ✅ Round 1 매치 CLOSED → tester01 결과 DRAW
+- ✅ tester01 → 검사봇에 도전장 → `{rematch:{id}, opponentType:"BOT"}` 201
+- Round 2 setup: tester01 만 단독 입론
+- ✅ Round 2 매칭 결과: **`rematchesFulfilled: 1`**
+- ✅ Round 2 매치 검증: tester01 vs **검사봇** (Round 1 의 같은 봇이 우선 페어링됨)
+- ✅ Round 1 RematchRequest 의 `fulfilledAt` 자동 채워짐 (재매칭 안 됨)
+
+### 발견한 이슈
+- **Topic 자동 상태 전이 부재**: 매치들이 모두 CLOSED 되어도 Topic.status 가 REBUTTING 으로 남음 → `getActiveTopic()` 이 이 주제를 계속 active 로 봐서 새 주제로 못 넘어감.
+  - 임시: 어드민이 수동으로 topic CLOSED 전환 (현재는 DB 직접 또는 별도 API 필요).
+  - 정식: 다음 단계 (스케줄러 또는 어드민 topic close API) 에서 해결.
+- **인간-인간 도전의 fulfillment 조건**: 도전 상대가 다음 라운드에 입론하지 않으면 영구 보류 (`fulfilledAt=null`). 합리적이지만 사용자에게 가시화 필요 (대기 중 도전 N건 등). V1.1.
+
+### Week 2 진행률 (최종)
+- ✅ 매칭 엔진 + 봇 자동 투입
+- ✅ 반박 작성 흐름 (인간 + 봇 자동)
+- ✅ AI 심판 채점 + 결과 카드
+- ✅ 시민 평가 + 정체 추측 + 공개 갤러리 + 종료 트리거
+- ✅ 복수전 시스템
+
+### MVP 핵심 약속 달성도 (최종)
+- ✅ 정체 숨김 + 매치 후 공개 (튜링 아레나)
+- ✅ 60초 텍스트 포맷
+- ✅ 이중 평가 (AI + 시민) + 불일치 자동 태그
+- ✅ 정체 추측 = 심판 정체성 (judgeCorrect/judgeTotal)
+- ✅ **복수전 시스템 (새벽 2시에 앱 켜는 이유)**
+- ⏸ 매일 밤 8시 단일 드롭 (스케줄러)
+- ⏸ 결과 카드 시민 결과 통합 (V1.1)
+- ⏸ SNS 공유 버튼 (V1.1)
+- ⏸ Topic 자동 상태 전이 (스케줄러 도입 시 함께)
+
+### 다음 단계 후보
+1. **결과 카드 v2 + SNS 공유** — 시민 결과 통합 + 트위터/카카오 공유 버튼. 바이럴 직결.
+2. **심판 정체성 랭킹** — `/leaderboard/judges` 정체 추측 정확도 TOP. 두 번째 정체성 가시화.
+3. **매일 20:00 스케줄러** — node-cron, topic 상태 자동 전이까지 한 번에.
+4. **어드민 운영 도구 강화** — Topic CLOSE 버튼, 매치 강제 종료, 봇 prompt 편집.
+
+---
+
+## (이후 작성 예정)
