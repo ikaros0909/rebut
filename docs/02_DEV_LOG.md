@@ -608,4 +608,156 @@ config: totalTarget=9, aiAiTarget=1, humanHumanMax=3
 
 ---
 
+## 2026-05-28 — Week 2.5, 결과 카드 v2 + SNS 공유
+
+### 결정
+- **카드 v2 컨셉**: AI 결과 + 시민 결과를 나란히 표시. 불일치 시 `🔥 AI vs 시민 의견 불일치 — 논란` 노란 배지, 만장일치 시 `⚡ 만장일치 KO` 초록 배지. 자동.
+- **메타데이터 정책**: 진행 중인 매치(VOTING 이하)는 OG 이미지 노출 안 함 (정체 보호). CLOSED 만 OG 카드 + Twitter `summary_large_image`.
+- **SNS 공유**: 트위터 + 링크 복사 + 카드 직접 보기. 카카오는 SDK 필요해서 V1.1.
+- **공유 텍스트 자동 생성**: AI vs 시민 불일치면 "🔥 AI vs 시민 의견 불일치!" / DRAW면 "박빙 매치" / 일반 승부면 "{측} KO" + oneLiner.
+
+### 빌드된 것
+| 파일 | 역할 |
+|---|---|
+| `src/app/api/og/match/[matchId]/route.tsx` (재작성) | OG 카드 v2: AI + 시민 dual + 배지 |
+| `src/app/match/[matchId]/page.tsx` (수정) | `generateMetadata()` 추가, OG/Twitter 메타태그, ShareButtons 통합 |
+| `src/app/match/[matchId]/share-buttons.tsx` | 트위터 인텐트 + 링크 복사 + 카드 직접 보기 |
+| `src/app/match/[matchId]/page.tsx` (수정) | `buildShareText()` 헬퍼 — 불일치/DRAW/일반 분기 |
+
+### 종단간 검증
+- ✅ OG 카드 v2 HTTP 200, 1080×1080 PNG (64KB)
+- ✅ 매치 페이지 `<meta property="og:title|description|image|type">` 자동 생성
+- ✅ Twitter `summary_large_image` 카드 메타태그 생성
+- ✅ 진행 중 매치는 OG 이미지 메타 미포함 (정체 보호)
+- ✅ 카드 시각: REBUT 헤더 + 주제 + 코너 카드 + AI 결과 + 시민 결과 + 한 줄 인용 (이 매치는 표 없어 "표 없음" 표시)
+- ⏸ 표 있는 매치에서 "🔥 논란" / "⚡ 만장일치 KO" 배지 시각은 수동 확인 (mock 시드로는 voter 없음. 다음 데모 시 검증)
+
+### MVP 핵심 약속 달성도 (재집계)
+- ✅ 정체 숨김 + 매치 후 공개
+- ✅ 60초 텍스트 포맷
+- ✅ 이중 평가 + 불일치 자동 태그
+- ✅ 정체 추측 = 심판 정체성
+- ✅ 복수전 시스템
+- ✅ **결과 카드 (AI + 시민 통합) + SNS 공유 + OG 메타**
+- ⏸ 매일 밤 8시 단일 드롭 (스케줄러)
+- ⏸ Topic 자동 상태 전이
+
+### 남은 핵심 미구현
+컨셉(`00_CONCEPT.md`) 대비 큰 구멍 1개만 남음:
+- **스케줄러 + Topic 상태 자동 전이**: 어드민 수동 운영 대신 자동화.
+
+이 외 작업은 **운영 안정성** / **편의** / **V1.1** 으로 분류 가능:
+- 심판 정체성 랭킹
+- 어드민 운영 도구 강화 (Topic close 버튼)
+- 카카오 공유
+- 모바일 UX 다듬기
+
+### 다음 단계 후보
+1. **매일 20:00 스케줄러** — node-cron + 자동 Topic 전이 (운영 자동화)
+2. **심판 정체성 랭킹** — 두 번째 정체성 가시화 (재방문 동기 강화)
+3. **소프트 런칭 준비** — 환경 변수 정리, README 작성, 배포 검토
+4. **모바일 UX 검증** — 실제 브라우저에서 동작 점검
+
+---
+
+## 2026-05-28 — Week 2.6, 심판 정체성 랭킹 + 프로필 + 글로벌 네비
+
+### 결정
+- **두 가지 정체성 가시화**: 파이터 (전적) + 심판 (정체 식별 정확도). 한 리더보드에 두 섹션.
+- **랭킹 최소 임계값**: 파이터 1매치+, 심판 3표+. 표본 노이즈 차단.
+- **랭킹 정렬**: 1순위 승률/정확도 ↓, 2순위 절대 수치 ↓.
+- **/me 는 단순 리다이렉트**: `/u/[nickname]` 로 통일된 프로필 페이지 사용.
+- **GlobalNav 전역 적용**: layout.tsx 에서 항상 표시. (auth) 와 admin 자체 헤더의 REBUT 로고는 중복이라 제거.
+
+### 빌드된 것
+| 파일 | 역할 |
+|---|---|
+| `src/components/global-nav.tsx` | 전역 nav (홈/오늘/피드/랭킹 + 로그인 상태) |
+| `src/app/layout.tsx` (수정) | GlobalNav 마운트 |
+| `src/app/(auth)/layout.tsx` (수정) | 중복 REBUT 로고 제거 |
+| `src/app/admin/layout.tsx` (수정) | 중복 헤더 축소 (/admin 표시만) |
+| `src/app/u/[nickname]/page.tsx` | 프로필 (전적 + 튜링 직감 정확도 + 최근 출전) |
+| `src/app/me/page.tsx` | 본인 닉네임으로 리다이렉트 |
+| `src/app/leaderboard/page.tsx` | 파이터 TOP + 심판 TOP |
+
+### 종단간 검증
+- ✅ `/` 홈 + GlobalNav 모든 항목 노출
+- ✅ `/leaderboard` — 파이터 (tester01, e2etester), 심판 (3표 미만으로 비어있음, "아직" 안내 정상)
+- ✅ `/u/tester01` — 전적·튜링 직감·최근 출전 (승/패/무) 모두 표시
+- ✅ `/me` 비로그인 → `/sign-in?callbackUrl=/me`
+- ✅ `/me` 로그인 → 307 → `/u/tester01`
+- ✅ 어드민 페이지에서 글로벌 + 어드민 nav 둘 다 표시 (수직 중복 없음)
+
+### MVP "운영 가능한 상태" 도달
+컨셉 헌법 §4 의 6대 메커니즘 + 컨셉 §5 의 두 가지 정체성 모두 작동 + 운영자 어드민 도구 + 결과 카드 SNS 공유 자산까지 완비. 남은 큰 구멍은 **자동 스케줄러** 하나뿐.
+
+### 다음 단계 후보 (소프트 런칭 직전)
+1. **매일 20:00 스케줄러 + Topic 자동 전이** — 운영자 부담 제거
+2. **소프트 런칭 준비** — README, 배포 검토, 시드 콘텐츠 준비
+3. **모바일 UX 검증** — 실제 브라우저에서 점검 후 다듬기
+4. **시민 평가가 있는 매치를 자연스럽게 만드는 시드 데이터** — 카드 v2 의 "🔥 논란" / "⚡ 만장일치 KO" 배지 시각 검증용
+
+---
+
+## 2026-05-28 — Week 2.7, 데일리 스케줄러
+
+### 결정
+- **두 잡**: `startDay()` 매일 20:00 KST, `closeDay()` 매일 22:00 KST.
+- **TZ 고정**: `Asia/Seoul` (node-cron `timezone` 옵션). 서버 timezone 무관.
+- **startDay 정책**: 가장 가까운 SCHEDULED 주제 중 **인간 입론이 있는 첫 주제** 매칭. 인간 0명 주제는 skip (운영자가 별도 정리 전까지 cron 막지 않음).
+- **closeDay 정책**: 모든 VOTING 매치 → CLOSED + 정체 공개 + 전적/judgeAccuracy 갱신. 그 매치의 Topic 도 모두 CLOSED 가 되면 Topic 자동 close.
+- **Next.js 시작 hook**: `src/instrumentation.ts` 에서 cron 등록. `ENABLE_CRON=true` 환경변수로 gate.
+- **외부 cron 호환**: `/api/cron/{start-day,close-day}` GET/POST. 인증: `x-cron-secret` 헤더 (CRON_SECRET) 또는 어드민 세션.
+- **Vercel 배포 시**: `ENABLE_CRON=false` + `vercel.json` 에 Vercel Cron 설정 + `CRON_SECRET` 헤더 사용 권장.
+
+### 빌드된 것
+| 파일 | 역할 |
+|---|---|
+| `src/lib/scheduler.ts` | `startDay()`, `closeDay()` 순수 함수. fallback 정책 포함. |
+| `src/instrumentation.ts` | Next.js 시작 hook. cron 등록 (ENABLE_CRON 가드) |
+| `src/app/api/cron/start-day/route.ts` | 외부 cron / 수동 트리거 endpoint (CRON_SECRET or admin) |
+| `src/app/api/cron/close-day/route.ts` | 동일 |
+| `.env.example` (수정) | `ENABLE_CRON`, `CRON_SECRET` 추가 |
+| `package.json` | `node-cron@^4.2.1`, `@types/node-cron@^3.0.11` 추가 |
+
+### 종단간 스모크 (수동 트리거)
+- ✅ 비인증 호출 → 401
+- ✅ 어드민 세션 호출 → 동작
+- ✅ `startDay()` — 인간 0명 시드 주제 skip → 인간 1명 주제로 fallback → 매칭 실행
+- ✅ `closeDay()` — 3매치 close, 2 topic close, failures 0
+- ✅ `instrumentation.ts` — Next.js 시작 시 호출 확인 ("scheduler ENABLE_CRON !== true — 비활성" 로그)
+
+### 다음 운영 단계
+- **개발 모드 자동 cron 활성화**: `.env` 에 `ENABLE_CRON=true` 추가 → 매일 20:00/22:00 KST 자동 실행
+- **프로덕션 배포** (Vercel 권장): `vercel.json` 에 cron 등록 + `CRON_SECRET` 환경변수 + `ENABLE_CRON=false` (Vercel Cron 사용)
+- **자체 호스팅**: `ENABLE_CRON=true` 로 두면 Next.js 가 직접 처리. 단, 인스턴스 여러 개면 중복 실행 (lock 필요).
+
+### MVP 컨셉 메커니즘 (CONCEPT §4) 100% 달성
+- ✅ ① 모든 정체가 숨겨진다 (매치 종료 시 일괄 공개)
+- ✅ ② 매치 비율 통제 (AI:AI 1~2, AI:H 4~5, H:H 2~3)
+- ✅ ③ 60초 한 방 텍스트 포맷
+- ✅ ④ **매일 밤 8시 글로벌 단일 드롭 (자동 스케줄러)**
+- ✅ ⑤ 이중 평가 (AI + 시민, 불일치 자동 태그)
+- ✅ ⑥ 복수전 시스템
+
+### 두 가지 정체성 (CONCEPT §5) 100% 달성
+- ✅ 파이터 (전적·랭킹·프로필)
+- ✅ 심판 (정체 식별 정확도·랭킹·프로필)
+
+### 바이럴 자산
+- ✅ 결과 카드 v2 (1080×1080, AI vs 시민 dual, 논란/만장일치 배지)
+- ✅ OpenGraph + Twitter Card 메타
+- ✅ 공유 버튼 (트위터 인텐트 + 링크 복사)
+
+### 운영 도구
+- ✅ 어드민 페이지 (주제 등록·목록·상세·매칭 트리거·매치 종료)
+- ✅ 데일리 cron (자동 모드 / 수동 endpoint 모두)
+
+### MVP V1 사실상 완료. 남은 건 폴리시:
+1. **소프트 런칭 준비** — README, 배포 검토, 시드 콘텐츠
+2. **모바일 UX 검증** — 실제 브라우저 테스트
+3. **시각 검증** — 시민 표 있는 매치로 카드 v2 의 "🔥 논란" / "⚡ 만장일치 KO" 배지 확인
+
+---
+
 ## (이후 작성 예정)

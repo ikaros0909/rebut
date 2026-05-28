@@ -7,6 +7,7 @@ import type { AiVerdict, SideScore } from "@/lib/ai/judge";
 import { RebuttalForm } from "./rebuttal-form";
 import { VoteForm } from "./vote-form";
 import { RematchButton } from "./rematch-button";
+import { ShareButtons } from "./share-buttons";
 
 export const dynamic = "force-dynamic";
 
@@ -264,18 +265,12 @@ export default async function MatchDetailPage({
           <RematchButton matchId={match.id} alreadyRequested={alreadyRequestedRematch} />
         )}
 
-        {/* CLOSED 시 결과 카드 다운로드 */}
-        {match.status === "CLOSED" && (
-          <div className="text-center">
-            <a
-              href={`/api/og/match/${match.id}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-block rounded-lg border border-white/30 px-4 py-2 text-sm hover:bg-white/10"
-            >
-              결과 카드 보기 (1080×1080)
-            </a>
-          </div>
+        {/* CLOSED 시 SNS 공유 */}
+        {match.status === "CLOSED" && verdict && (
+          <ShareButtons
+            matchId={match.id}
+            text={buildShareText(verdict, blueIdentity, redIdentity, match.blueVoteCount, match.redVoteCount)}
+          />
         )}
       </div>
     </main>
@@ -288,6 +283,36 @@ function identityLabel(sub: {
 }): string {
   if (sub.authorType === "BOT") return `🤖 ${sub.bot?.personaName ?? "봇"}`;
   return "👤 사용자";
+}
+
+function buildShareText(
+  verdict: AiVerdict,
+  blueId: string | null,
+  redId: string | null,
+  blueVotes: number,
+  redVotes: number,
+): string {
+  const totalVotes = blueVotes + redVotes;
+  const civicWinner =
+    totalVotes === 0
+      ? null
+      : blueVotes === redVotes
+        ? "DRAW"
+        : blueVotes > redVotes
+          ? "BLUE"
+          : "RED";
+  const disagreement = civicWinner && verdict.winner !== civicWinner;
+
+  const winnerSideLabel =
+    verdict.winner === "BLUE" ? `청 ${blueId ?? ""}` : verdict.winner === "RED" ? `홍 ${redId ?? ""}` : "DRAW";
+
+  if (disagreement) {
+    return `🔥 AI vs 시민 의견 불일치! AI는 ${winnerSideLabel} 승, 시민은 다르게 봤다.`;
+  }
+  if (verdict.winner === "DRAW") {
+    return `박빙 매치 — AI 심판도 못 정한 무승부. "${verdict.oneLiner}"`;
+  }
+  return `${winnerSideLabel} KO. "${verdict.oneLiner}"`;
 }
 
 function VerdictBanner({
@@ -331,7 +356,7 @@ function VerdictBanner({
 
   return (
     <section className="border border-white/20 rounded-2xl p-5 bg-white/5 space-y-4">
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
           <p className="text-xs uppercase tracking-wider text-white/50">🤖 AI 심판</p>
           <p className={`text-xl font-black mt-1 ${aiWinnerColor}`}>{aiWinnerLabel}</p>

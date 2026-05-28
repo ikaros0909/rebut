@@ -19,18 +19,15 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   }
 
   return (
-    <div className="min-h-dvh flex flex-col">
-      <header className="border-b border-white/10 px-6 py-4 flex items-center gap-4">
-        <Link href="/" className="text-lg font-black tracking-tight">
-          REBUT
-        </Link>
-        <span className="text-xs text-white/40">/ admin</span>
-        <nav className="ml-auto flex gap-4 text-sm">
-          <Link href="/admin/topics" className="hover:underline">
+    <div className="flex-1 flex flex-col">
+      <div className="border-b border-white/10 px-6 py-2 flex items-center gap-4 text-xs text-white/50">
+        <span className="font-mono">/ admin</span>
+        <nav className="ml-auto flex gap-4">
+          <Link href="/admin/topics" className="hover:text-white">
             주제 관리
           </Link>
         </nav>
-      </header>
+      </div>
       <div className="flex-1 px-6 py-8 max-w-4xl w-full mx-auto">{children}</div>
     </div>
   );

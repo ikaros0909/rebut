@@ -102,12 +102,12 @@ export default async function AdminTopicDetailPage({
               {topic.matches.map((m, i) => (
                 <li
                   key={m.id}
-                  className="border border-white/10 rounded p-3 bg-black/30 flex items-center gap-3 text-sm"
+                  className="border border-white/10 rounded p-3 bg-black/30 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm"
                 >
                   <span className="font-mono text-xs text-white/40 w-6 text-right">#{i + 1}</span>
-                  <span className="flex-1">
+                  <span className="flex-1 min-w-0 flex items-center gap-2">
                     <SideTag side={m.blueSubmission} color="blue" />
-                    <span className="mx-2 text-white/30">vs</span>
+                    <span className="text-white/30">vs</span>
                     <SideTag side={m.redSubmission} color="red" />
                   </span>
                   <span className="text-xs text-white/40 font-mono">{m.status}</span>
