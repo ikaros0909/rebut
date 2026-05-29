@@ -12,6 +12,99 @@
 
 ---
 
+## 2026-05-29 — AppSetting 도입: 비밀/운영값 DB 관리 + AES-256-GCM 암호화
+
+### 배경
+`.env` 의 6개 변수 중 4개를 어드민 모드에서 관리할 수 있게 옮김:
+- 비밀: `OPENAI_API_KEY`, `GOOGLE_API_KEY` (AES-256-GCM 암호화 저장)
+- 평문: `DAILY_MATCH_START_KST`, `USE_MOCK_AI`
+- `.env` 잔류: `ENABLE_CRON`, `PRISMA_DEBUG` (프로세스 시작 시 1회 읽힘 → DB로 옮겨도 재시작 필요해서 실익 없음)
+
+### 결정
+- **마스터키 위치**: `.env` 의 `SETTINGS_MASTER_KEY` (32바이트 base64). DPAPI/Vault 대신 단순/이식성 우선. 키 분실 시 모든 암호문 무효 → 별도 백업 권장.
+- **암호화 알고리즘**: AES-256-GCM. 출력 포맷 `base64(iv(12B) || authTag(16B) || ciphertext)` → 단일 `String` 컬럼 저장.
+- **단일 키 모델**: 설정당 1개. 다중 키/폴백/로테이션은 V2 로.
+- **캐시 정책**: 프로세스 메모리 30초 TTL, 동일 키 inflight Promise 공유. `setSetting()` 시 해당 키만 무효화. 30초 = DB 부하 ↓ + 변경 반영 지연 ↑ 의 절충.
+- **fallback 체인**: DB 값 → `.env` 동일 키 → catalog `defaultValue` → null. 마이그레이션 호환을 위해 `.env` 잔존값은 계속 동작.
+- **OpenAI/Gemini 클라이언트**: 캐시 유지하되 키 값 변경 감지 시 재생성 (`_cachedKey` 비교). DB 에서 키 바꾸고 30초+ 후엔 새 키로 재발급.
+- **`DAILY_MATCH_START_KST` wire-up**: 기존엔 .env 선언만 있고 미사용 → `src/instrumentation.ts` 가 startup 시 읽어 cron 패턴(`startDay`/`closeDay`/`autoTopic`) 동적 생성. 형식 오류 시 20:00 fallback. 변경 후 서버 재시작 필요 (cron 은 startup binding).
+- **UI 마스킹**: 비밀값은 어드민 페이지에 `sk-pr…xyz9` 형태로만 노출. 원문은 한 번도 클라이언트로 보내지 않음.
+- **빈 문자열 = 삭제**: 어드민이 값을 비우면 DB 에 null 저장 → fallback 체인 재가동.
+
+### 컨셉 영향
+영향 없음. 인프라/운영 도구. 메인 매치 메커니즘은 그대로.
+
+### 빌드된 것
+| 파일 | 역할 |
+|---|---|
+| `prisma/schema.prisma` (수정) | `AppSetting` 모델 추가 |
+| `prisma/migrations/20260529044159_add_app_setting/` | 마이그레이션 |
+| `src/lib/settings/crypto.ts` | AES-256-GCM `encryptSecret`/`decryptSecret`/`maskSecret` |
+| `src/lib/settings/catalog.ts` | 관리 대상 키 카탈로그 (isSecret/category/restartRequired/envFallback/defaultValue) |
+| `src/lib/settings/service.ts` | `getSetting`/`requireSetting`/`setSetting`/`listSettings` + TTL 캐시 |
+| `src/lib/ai/openai.ts` (수정) | `process.env.OPENAI_API_KEY` → `requireSetting` + 키 변경 감지 |
+| `src/lib/ai/gemini.ts` (수정) | 동상 |
+| `src/lib/ai/provider.ts` (수정) | `USE_MOCK_AI` 를 `getSetting` 으로 |
+| `src/lib/ai/moderation.ts` (수정) | 동상 |
+| `src/lib/ai/judge.ts` (수정) | 동상 |
+| `src/lib/ai/topic-suggest.ts` (수정) | 동상 |
+| `src/instrumentation.ts` (수정) | startup 시 `DAILY_MATCH_START_KST` 읽어 cron 패턴 생성 |
+| `src/app/api/admin/settings/route.ts` | GET 리스트 / PATCH 단일 키 업데이트, HH:mm/boolean 검증 |
+| `src/app/admin/settings/page.tsx` | 카테고리별 그룹 표시 + 마스터키 미설정 경고 |
+| `src/app/admin/settings/settings-table.tsx` | 클라이언트 행 컴포넌트, password 입력 + 마스킹 미리보기 |
+| `src/app/admin/layout.tsx` (수정) | 어드민 nav 에 "설정" 추가 |
+| `.env.example` (수정) | `SETTINGS_MASTER_KEY` 신설, 어디서 관리하는지 주석 정리 |
+
+### 후속
+- 어드민 모드 > 설정에서 OpenAI/Gemini 키 등록 → DB 저장 검증
+- 마스터키 운영 백업 절차 (V1.1 운영 매뉴얼)
+- `ENABLE_CRON`/`PRISMA_DEBUG` 까지 DB 로 옮기는 건 보류 — 재시작 필요 패턴이라 의미 없음
+
+---
+
+## 2026-05-29 — 부가 도구 카테고리 신설 (라이브 토론 추가)
+
+사용자가 글로벌 네비에 "토론" 메뉴 추가 요청. 외부 이너뷰밋 솔루션 API 호출 → 팝업 토론.  
+**컨셉 침범 가능성 큰 변경이라 §9 5가지 질문 명시적으로 거침:**
+
+| # | 질문 | 결과 |
+|---|---|---|
+| 1 | "정체 숨김 + 공개" 메커니즘 강화? | ❌ — 사용자 만든 방+초대 = 정체 처음부터 노출 |
+| 2 | "매일 밤 8시 단일 드롭" 리듬 보호? | ❌ — 언제든 방 생성 = Wordle 모델 정반대 |
+| 3 | "60초 텍스트" 단위 유지? | ❌ — 라이브 화상 솔루션 사용 |
+| 4 | Anti-goals 침범하지 않음? | ❌ — "실시간 음성" 직접 침범 |
+| 5 | 이 변경 없이도 가설 검증 가능? | ✅ — 가능 |
+
+5/5 ❌ → 원안대로면 거절.
+
+**사용자가 헌법 수정으로 진행 결정.** 명시적 합의 결과:
+- 위상: **부가 도구** (메인 매치는 그대로 튜링 아레나)
+- 전적 연결: **안 함** (가설 검증 노이즈 차단)
+- 방 생성 권한: **로그인 사용자 전체**
+
+**헌법 변경:**
+1. `00_CONCEPT.md` §6 — "실시간 음성" anti-goal 에 "메인 매치 한정. 외부 솔루션 부가 도구는 허용" 단서 추가.
+2. `00_CONCEPT.md` §9 — "부가 도구" 예외 카테고리 신설. §9의 1·2·3 질문 면제, 단 §6 / §3 은 부가 도구도 침범 금지. 전적·랭킹 연결 금지 명시.
+3. `01_MVP_SPEC.md` §2bis — 부가 도구 섹션 추가. 라이브 토론 스펙(공개/비공개 방, 외부 API 호출, 전적 분리) 정의.
+
+실제 구현은 이너뷰밋 API 명세 도착 후 진행. 현 시점에서는 글로벌 네비 메뉴와 placeholder 페이지만 추가.
+
+---
+
+## 2026-05-28 — 페르소나 모델 교체 (reasoning 회피)
+
+`scripts/test-ai.ts` 스모크 테스트에서 5개 페르소나 중 3개 실패 확인:
+- `gpt-5-mini` (혁명가/협상가): reasoning 모델이라 `max_completion_tokens=500` 한도를 thinking 으로 다 써버려 본문 0자
+- `gemini-2.5-flash` (검사): 동일하게 thinking budget 이 max 토큰을 잠식해 19토큰만 응답
+- `gemini-2.0-flash` (감성): 신규 API 키에 대해 404 deprecation
+
+**결정**: non-reasoning 모델로 교체. REBUT 의 "60초 입론" 컨셉상 깊은 추론보다 빠른 응답이 더 맞음.
+- 혁명가/협상가: `gpt-5-mini` → `gpt-4.1-mini`
+- 검사: `gemini-2.5-flash` → `gemini-2.5-flash-lite` (thinking 기본 OFF)
+- 감성: `gemini-2.0-flash` → `gemini-flash-lite-latest` (이 키로 살아있는 lite 계열)
+
+재시험에서 5종 다 자연스러운 페르소나 톤으로 입론 생성 확인.
+
 ## 2026-05-28 — 프로젝트 시작
 
 ### 컨셉 합의
