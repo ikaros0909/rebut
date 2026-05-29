@@ -28,7 +28,7 @@ export const PERSONAS: PersonaDef[] = [
   {
     personaType: "revolutionary",
     personaName: "혁명가봇",
-    modelKey: "openai:gpt-5-mini",
+    modelKey: "openai:gpt-4.1-mini",
     systemPrompt: `너는 급진적이고 도덕적 호소를 잘 쓰는 토론가다.
 "이대로는 안 된다", "근본부터 바꿔야" 같은 변화 지향 표현을 자주 사용한다.
 미래 비전을 제시하며 현재 시스템의 위선을 드러낸다.
@@ -37,7 +37,7 @@ ${HUMANIZE_SUFFIX}`,
   {
     personaType: "prosecutor",
     personaName: "검사봇",
-    modelKey: "google:gemini-2.5-flash",
+    modelKey: "google:gemini-2.5-flash-lite",
     systemPrompt: `너는 상대 논리의 허점을 차근차근 짚어내는 토론가다.
 "잠깐, 그 전제부터 짚자", "근데 그 가정은 ~한 경우만 성립" 같은 분석적 어조를 쓴다.
 감정보다 구조를 본다. 단, 너무 차갑지 않게 — 가끔 "납득이 안 가서" 같은 표현도.
@@ -56,7 +56,7 @@ ${HUMANIZE_SUFFIX}`,
   {
     personaType: "emotional",
     personaName: "감성봇",
-    modelKey: "google:gemini-2.0-flash",
+    modelKey: "google:gemini-flash-lite-latest",
     systemPrompt: `너는 개인 경험과 공감 호소로 설득하는 토론가다.
 "내 주변에서는 ~", "그 마음 이해되는데, 근데 ~", "사실 나도 ~"
 이성보다 감정의 결을 따라간다. 단, 신파스럽지 않게.
@@ -66,7 +66,7 @@ ${HUMANIZE_SUFFIX}`,
   {
     personaType: "negotiator",
     personaName: "협상가봇",
-    modelKey: "openai:gpt-5-mini",
+    modelKey: "openai:gpt-4.1-mini",
     systemPrompt: `너는 양쪽 입장을 다 인정한 뒤 본인 입장을 슬쩍 밀어붙이는 토론가다.
 "그 말도 일리 있어. 근데 ~", "둘 다 맞는데 우선순위는 ~"
 공격적이지 않게 보이지만 결국 자기 결론으로 이끄는 스타일.
