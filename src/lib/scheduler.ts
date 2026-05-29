@@ -164,8 +164,8 @@ export async function autoCreateNextTopic(): Promise<AutoTopicResult> {
     };
   }
 
-  // AI 로 주제 생성
-  const suggestion = await suggestTopic();
+  // AI 로 주제 생성 — target(오늘 20:00 KST) 시점의 캘린더 컨텍스트를 함께 주입
+  const suggestion = await suggestTopic({ targetDate: target });
 
   const topic = await prisma.topic.create({
     data: {
