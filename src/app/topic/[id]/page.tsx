@@ -1,12 +1,14 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import type { AiVerdict } from "@/lib/ai/judge";
-import { identityLabel, SIDE_INCLUDE } from "@/lib/identity";
+import { SIDE_INCLUDE } from "@/lib/identity";
 import { PhaseGauge } from "@/components/phase-gauge";
 import { Countdown } from "@/components/countdown";
 import { getNextPhaseAt } from "@/lib/time";
-import { HiddenIdentity } from "@/components/hidden-identity";
+import { MatchMiniCard, type MatchCardData } from "@/components/match-mini-card";
+import { TopicGuide } from "./topic-guide";
 
 export const dynamic = "force-dynamic";
 
@@ -16,14 +18,24 @@ export default async function PublicTopicPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
+  const session = await auth();
+  const myUserId = session?.user?.id;
+
   const topic = await prisma.topic.findUnique({
     where: { id },
     include: {
       matches: {
         orderBy: { revealedAt: "desc" },
         include: {
-          blueSubmission: { select: { authorType: true, ...SIDE_INCLUDE } },
-          redSubmission: { select: { authorType: true, ...SIDE_INCLUDE } },
+          blueSubmission: {
+            select: { authorType: true, userId: true, ...SIDE_INCLUDE },
+          },
+          redSubmission: {
+            select: { authorType: true, userId: true, ...SIDE_INCLUDE },
+          },
+          votes: {
+            select: { voterId: true, choice: true },
+          },
         },
       },
     },
@@ -56,6 +68,11 @@ export default async function PublicTopicPage({
       if (civic !== v.winner) disagreements++;
     }
   }
+
+  // 내 평가 요약 (로그인 + VOTING/CLOSED 매치들 대상)
+  const myVoteStats = myUserId
+    ? computeMyVoteStats(topic.matches, myUserId)
+    : null;
 
   return (
     <main className="flex-1 px-6 py-10">
@@ -97,7 +114,6 @@ export default async function PublicTopicPage({
             })()}
           </div>
 
-          {/* 상태별 CTA */}
           {(topic.status === "SCHEDULED" || topic.status === "COLLECTING") && (
             <div className="pt-2 flex flex-wrap gap-2">
               <Link
@@ -118,12 +134,45 @@ export default async function PublicTopicPage({
           )}
         </header>
 
+        <TopicGuide />
+
         {topic.matches.length > 0 && (
           <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <Stat label="총 매치" value={totalMatches} />
             <Stat label="청 승 / 홍 승" value={`${blueWins} / ${redWins}`} sub={draws > 0 ? `${draws} 무` : undefined} />
             <Stat label="시민 평가" value={totalVotes} sub="표" />
             <Stat label="논란 매치" value={disagreements} sub="AI≠시민" />
+          </section>
+        )}
+
+        {/* 내 평가 요약 */}
+        {myVoteStats && myVoteStats.total > 0 && (
+          <section className="rounded-2xl border border-white/15 bg-white/[0.03] p-4 space-y-2">
+            <p className="text-xs uppercase tracking-wider text-white/40">내 평가 현황</p>
+            <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm">
+              <span>
+                <span className="text-white/60">평가 완료</span>{" "}
+                <span className="font-bold tabular-nums">{myVoteStats.voted}</span>{" "}
+                <span className="text-white/40">/ {myVoteStats.total}</span>
+              </span>
+              {myVoteStats.notVoted > 0 && (
+                <span className="text-amber-300">
+                  미평가 {myVoteStats.notVoted}
+                </span>
+              )}
+              {myVoteStats.closedAgreeCivic !== null && (
+                <span className="text-white/60">
+                  시민 일치 <span className="font-bold text-emerald-300">{myVoteStats.closedAgreeCivic}</span>
+                  <span className="text-white/40"> / 다름 {myVoteStats.closedDisagreeCivic}</span>
+                </span>
+              )}
+              {myVoteStats.closedAgreeAi !== null && (
+                <span className="text-white/60">
+                  AI 일치 <span className="font-bold text-emerald-300">{myVoteStats.closedAgreeAi}</span>
+                  <span className="text-white/40"> / 다름 {myVoteStats.closedDisagreeAi}</span>
+                </span>
+              )}
+            </div>
           </section>
         )}
 
@@ -134,77 +183,96 @@ export default async function PublicTopicPage({
               아직 매치가 시작되지 않았습니다. 입론 수집 단계입니다.
             </p>
           ) : (
-            <ul className="space-y-2">
-              {topic.matches.map((m) => {
-                const v = m.aiVerdict as unknown as AiVerdict | null;
-                const isRevealed = !!m.revealedAt;
-                const blueId = isRevealed ? identityLabel(m.blueSubmission) : null;
-                const redId = isRevealed ? identityLabel(m.redSubmission) : null;
-                const tv = m.blueVoteCount + m.redVoteCount;
-                const civic =
-                  tv === 0
-                    ? null
-                    : m.blueVoteCount === m.redVoteCount
-                      ? "DRAW"
-                      : m.blueVoteCount > m.redVoteCount
-                        ? "BLUE"
-                        : "RED";
-                const disagreement = v && civic && v.winner !== civic;
-                return (
-                  <li key={m.id}>
-                    <Link
-                      href={`/match/${m.id}`}
-                      className="block border border-white/15 rounded-lg p-4 bg-white/[0.03] hover:bg-white/[0.06] hover:border-white/30 transition-all"
-                    >
-                      <div className="flex items-center gap-2 text-sm font-bold">
-                        <span
-                          className={`flex-1 truncate text-right ${
-                            v?.winner === "BLUE" ? "text-sky-300" : "text-sky-400/70"
-                          }`}
-                        >
-                          {blueId ?? <HiddenIdentity />}
-                        </span>
-                        <span className="text-white/30 text-xs">vs</span>
-                        <span
-                          className={`flex-1 truncate ${
-                            v?.winner === "RED" ? "text-rose-300" : "text-rose-400/70"
-                          }`}
-                        >
-                          {redId ?? <HiddenIdentity />}
-                        </span>
-                      </div>
-                      <div className="mt-2 flex items-center justify-between text-xs text-white/50">
-                        <span>
-                          {m.status === "CLOSED" && v
-                            ? v.winner === "DRAW"
-                              ? "DRAW"
-                              : v.winner === "BLUE"
-                                ? "청 승"
-                                : "홍 승"
-                            : labelStatus(m.status)}
-                        </span>
-                        <span>표 {tv}</span>
-                        {disagreement && (
-                          <span className="rounded bg-yellow-500/15 border border-yellow-500/30 px-1.5 py-0.5 text-yellow-300 text-[10px] font-bold">
-                            🔥 논란
-                          </span>
-                        )}
-                      </div>
-                      {v?.oneLiner && isRevealed && (
-                        <p className="mt-2 text-sm text-white/70 line-clamp-1 italic">
-                          &ldquo;{v.oneLiner}&rdquo;
-                        </p>
-                      )}
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {topic.matches.map((m) => (
+                <MatchMiniCard key={m.id} match={enrichForCard(m, myUserId)} />
+              ))}
+            </div>
           )}
         </section>
       </div>
     </main>
   );
+}
+
+// ─── 매치 → 카드 데이터 변환 ───────────────────────────
+
+type TopicMatch = {
+  id: string;
+  status: string;
+  aiVerdict: unknown;
+  blueVoteCount: number;
+  redVoteCount: number;
+  revealedAt: Date | null;
+  blueSubmission: MatchCardData["blueSubmission"] & { userId: string | null };
+  redSubmission: MatchCardData["redSubmission"] & { userId: string | null };
+  votes: Array<{ voterId: string; choice: "BLUE" | "RED" }>;
+};
+
+function enrichForCard(m: TopicMatch, myUserId?: string): MatchCardData {
+  const isMine = !!myUserId && (
+    m.blueSubmission.userId === myUserId || m.redSubmission.userId === myUserId
+  );
+  const myVote = myUserId ? m.votes.find((v) => v.voterId === myUserId) : undefined;
+  return {
+    ...m,
+    isMine,
+    votes: myVote ? [{ choice: myVote.choice }] : [],
+  };
+}
+
+// ─── 내 평가 요약 통계 ───────────────────────────────
+
+function computeMyVoteStats(matches: TopicMatch[], myUserId: string) {
+  // 본인이 참여한 매치는 평가 불가 → 분모에서 제외.
+  const evaluable = matches.filter(
+    (m) =>
+      m.blueSubmission.userId !== myUserId &&
+      m.redSubmission.userId !== myUserId,
+  );
+  let voted = 0;
+  let closedAgreeCivic = 0;
+  let closedDisagreeCivic = 0;
+  let hasCivicClosed = false;
+  let closedAgreeAi = 0;
+  let closedDisagreeAi = 0;
+  let hasAiClosed = false;
+
+  for (const m of evaluable) {
+    const myVote = m.votes.find((v) => v.voterId === myUserId);
+    if (!myVote) continue;
+    voted++;
+
+    if (m.status !== "CLOSED") continue;
+    const v = m.aiVerdict as unknown as AiVerdict | null;
+    if (v) {
+      hasAiClosed = true;
+      if (v.winner === myVote.choice) closedAgreeAi++;
+      else if (v.winner !== "DRAW") closedDisagreeAi++;
+    }
+    const tv = m.blueVoteCount + m.redVoteCount;
+    if (tv > 0) {
+      const civic =
+        m.blueVoteCount === m.redVoteCount
+          ? "DRAW"
+          : m.blueVoteCount > m.redVoteCount
+            ? "BLUE"
+            : "RED";
+      hasCivicClosed = true;
+      if (civic === myVote.choice) closedAgreeCivic++;
+      else if (civic !== "DRAW") closedDisagreeCivic++;
+    }
+  }
+
+  return {
+    total: evaluable.length,
+    voted,
+    notVoted: evaluable.length - voted,
+    closedAgreeCivic: hasCivicClosed ? closedAgreeCivic : null,
+    closedDisagreeCivic,
+    closedAgreeAi: hasAiClosed ? closedAgreeAi : null,
+    closedDisagreeAi,
+  };
 }
 
 function Stat({ label, value, sub }: { label: string; value: number | string; sub?: string }) {

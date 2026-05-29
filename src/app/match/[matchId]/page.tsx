@@ -9,7 +9,10 @@ import { RebuttalForm } from "./rebuttal-form";
 import { VoteForm } from "./vote-form";
 import { RematchButton } from "./rematch-button";
 import { ShareButtons } from "./share-buttons";
+import { JudgingWatcher } from "./judging-watcher";
+import { RevealCountdown } from "./reveal-countdown";
 import { HiddenIdentity } from "@/components/hidden-identity";
+import { getNextPhaseAt } from "@/lib/time";
 
 export const dynamic = "force-dynamic";
 
@@ -76,7 +79,7 @@ export default async function MatchDetailPage({
   const match = await prisma.match.findUnique({
     where: { id: matchId },
     include: {
-      topic: { select: { id: true, title: true, status: true } },
+      topic: { select: { id: true, title: true, status: true, scheduledDate: true } },
       blueSubmission: {
         select: { id: true, content: true, authorType: true, userId: true, botId: true, ...SIDE_INCLUDE },
       },
@@ -151,8 +154,11 @@ export default async function MatchDetailPage({
     <main className="flex-1 px-6 py-8">
       <div className="max-w-2xl mx-auto space-y-6">
         <header className="space-y-2">
-          <Link href="/today" className="text-xs text-white/40 hover:underline">
-            ← 오늘의 매치
+          <Link
+            href={`/topic/${match.topic.id}`}
+            className="text-xs text-white/40 hover:underline"
+          >
+            ← 주제 매치 목록
           </Link>
           <h1 className="text-2xl font-bold">{match.topic.title}</h1>
           <p className="text-xs text-white/40">
@@ -178,29 +184,61 @@ export default async function MatchDetailPage({
           />
         )}
 
-        <SideCard
-          colorClass="border-sky-500/40"
-          colorAccent="text-sky-400"
-          label="청코너"
-          isMine={mySide === "BLUE"}
-          identity={blueIdentity}
-          opening={match.blueSubmission.content}
-          rebuttal={match.blueRebuttal}
-          score={verdict?.blue ?? null}
-          isWinner={verdict?.winner === "BLUE"}
-        />
+        {/* 입론 라운드 — 좌우 비교 */}
+        <RoundSection title="입론" subtitle="60초 안에 작성한 첫 주장">
+          <RoundCard
+            side="BLUE"
+            isMine={mySide === "BLUE"}
+            identity={blueIdentity}
+            content={match.blueSubmission.content}
+          />
+          <RoundCard
+            side="RED"
+            isMine={mySide === "RED"}
+            identity={redIdentity}
+            content={match.redSubmission.content}
+          />
+        </RoundSection>
 
-        <SideCard
-          colorClass="border-rose-500/40"
-          colorAccent="text-rose-400"
-          label="홍코너"
-          isMine={mySide === "RED"}
-          identity={redIdentity}
-          opening={match.redSubmission.content}
-          rebuttal={match.redRebuttal}
-          score={verdict?.red ?? null}
-          isWinner={verdict?.winner === "RED"}
-        />
+        {/* 반박 라운드 — 좌우 비교 (반박이 하나라도 있을 때만) */}
+        {(match.blueRebuttal || match.redRebuttal) && (
+          <RoundSection title="반박" subtitle="상대 입론에 대한 재반론">
+            <RoundCard
+              side="BLUE"
+              isMine={mySide === "BLUE"}
+              identity={blueIdentity}
+              content={match.blueRebuttal}
+              hideHeader
+            />
+            <RoundCard
+              side="RED"
+              isMine={mySide === "RED"}
+              identity={redIdentity}
+              content={match.redRebuttal}
+              hideHeader
+            />
+          </RoundSection>
+        )}
+
+        {/* 종료 후 점수 — 좌우 비교 */}
+        {verdict && (
+          <RoundSection title="AI 심판 채점" subtitle="논리·임팩트·톤 종합">
+            <ScoreCard
+              side="BLUE"
+              isMine={mySide === "BLUE"}
+              identity={blueIdentity}
+              score={verdict.blue}
+              isWinner={verdict.winner === "BLUE"}
+            />
+            <ScoreCard
+              side="RED"
+              isMine={mySide === "RED"}
+              identity={redIdentity}
+              score={verdict.red}
+              isWinner={verdict.winner === "RED"}
+            />
+          </RoundSection>
+        )}
 
         {/* 반박 폼 (본인 매치 + 미제출 + 종료 전) */}
         {mySide &&
@@ -218,11 +256,11 @@ export default async function MatchDetailPage({
         {/* 본인 매치 + 반박 완료 + 종료 전 */}
         {mySide && (match.status === "JUDGING" || match.status === "REBUTTING") &&
           (mySide === "BLUE" ? match.blueRebuttal : match.redRebuttal) && (
-            <p className="text-sm text-white/60 text-center">
-              {match.status === "JUDGING"
-                ? "심판 채점 중... (페이지 새로고침)"
-                : "상대 반박 대기 중..."}
-            </p>
+            <JudgingWatcher
+              matchId={match.id}
+              currentStatus={match.status}
+              label={match.status === "JUDGING" ? "심판 채점 중" : "상대 반박 대기 중"}
+            />
           )}
 
         {/* VOTING 단계 — 본인 매치 아닐 때만 투표 */}
@@ -234,11 +272,16 @@ export default async function MatchDetailPage({
             투표 완료. 매치 종료 시 정체가 공개됩니다.
           </p>
         )}
-        {match.status === "VOTING" && mySide && (
-          <p className="text-sm text-white/60 text-center">
-            본인 매치 — 평가를 받는 중입니다. 정체 공개를 기다리세요.
-          </p>
-        )}
+        {match.status === "VOTING" && mySide && (() => {
+          const np = getNextPhaseAt(match.topic);
+          return np ? (
+            <RevealCountdown
+              matchId={match.id}
+              revealAtIso={np.at.toISOString()}
+              currentStatus={match.status}
+            />
+          ) : null;
+        })()}
         {match.status === "VOTING" && !session?.user && (
           <p className="text-sm text-white/60 text-center">
             <Link href={`/sign-in?callbackUrl=/match/${match.id}`} className="underline">
@@ -368,35 +411,54 @@ function VerdictBanner({
   );
 }
 
-function SideCard({
-  colorClass,
-  colorAccent,
-  label,
-  isMine,
-  identity,
-  opening,
-  rebuttal,
-  score,
-  isWinner,
+function RoundSection({
+  title,
+  subtitle,
+  children,
 }: {
-  colorClass: string;
-  colorAccent: string;
-  label: string;
-  isMine: boolean;
-  identity: string | null;
-  opening: string;
-  rebuttal: string | null;
-  score: SideScore | null;
-  isWinner: boolean;
+  title: string;
+  subtitle: string;
+  children: React.ReactNode;
 }) {
   return (
-    <section
-      className={`border rounded-2xl p-5 bg-white/5 ${colorClass} space-y-3 ${
-        isWinner ? "ring-2 ring-white/40" : ""
-      }`}
+    <section className="space-y-3">
+      <div className="flex items-baseline gap-3">
+        <h2 className="text-base font-bold">{title}</h2>
+        <p className="text-xs text-white/40">{subtitle}</p>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">{children}</div>
+    </section>
+  );
+}
+
+function RoundCard({
+  side,
+  isMine,
+  identity,
+  content,
+  hideHeader,
+}: {
+  side: "BLUE" | "RED";
+  isMine: boolean;
+  identity: string | null;
+  content: string | null;
+  hideHeader?: boolean;
+}) {
+  const isBlue = side === "BLUE";
+  const borderClass = isBlue ? "border-sky-500/40" : "border-rose-500/40";
+  const accentClass = isBlue ? "text-sky-400" : "text-rose-400";
+  const label = isBlue ? "청코너" : "홍코너";
+
+  return (
+    <article
+      className={`border rounded-2xl p-4 bg-white/5 ${borderClass} space-y-2 min-h-[8rem]`}
     >
-      <div className="flex items-baseline justify-between">
-        <p className={`text-xs uppercase tracking-wider ${colorAccent}`}>
+      <header
+        className={`flex items-baseline justify-between ${
+          hideHeader ? "sm:hidden" : ""
+        }`}
+      >
+        <p className={`text-xs uppercase tracking-wider ${accentClass}`}>
           {label}
           {isMine && " (나)"}
         </p>
@@ -405,29 +467,57 @@ function SideCard({
         ) : (
           <HiddenIdentity />
         )}
-      </div>
-
-      <div>
-        <p className="text-xs text-white/40 mb-1">입론</p>
-        <p className="text-white/90 whitespace-pre-wrap">{opening}</p>
-      </div>
-
-      {rebuttal && (
-        <div>
-          <p className="text-xs text-white/40 mb-1">반박</p>
-          <p className="text-white/90 whitespace-pre-wrap">{rebuttal}</p>
-        </div>
+      </header>
+      {content ? (
+        <p className="text-white/90 whitespace-pre-wrap text-sm leading-relaxed">
+          {content}
+        </p>
+      ) : (
+        <p className="text-white/30 text-sm italic">아직 작성되지 않음</p>
       )}
+    </article>
+  );
+}
 
-      {score && (
-        <div className="border-t border-white/10 pt-3 grid grid-cols-4 gap-2 text-center text-xs">
-          <Score label="논리" value={score.logic} />
-          <Score label="임팩트" value={score.impact} />
-          <Score label="톤" value={score.tone} />
-          <Score label="종합" value={score.total} bold />
-        </div>
-      )}
-    </section>
+function ScoreCard({
+  side,
+  isMine,
+  identity,
+  score,
+  isWinner,
+}: {
+  side: "BLUE" | "RED";
+  isMine: boolean;
+  identity: string | null;
+  score: SideScore;
+  isWinner: boolean;
+}) {
+  const isBlue = side === "BLUE";
+  const borderClass = isBlue ? "border-sky-500/40" : "border-rose-500/40";
+  const accentClass = isBlue ? "text-sky-400" : "text-rose-400";
+  const label = isBlue ? "청코너" : "홍코너";
+
+  return (
+    <article
+      className={`border rounded-2xl p-4 bg-white/5 ${borderClass} space-y-3 ${
+        isWinner ? "ring-2 ring-white/40" : ""
+      }`}
+    >
+      <header className="flex items-baseline justify-between">
+        <p className={`text-xs uppercase tracking-wider ${accentClass}`}>
+          {label}
+          {isMine && " (나)"}
+          {isWinner && " · 승"}
+        </p>
+        {identity && <p className="text-sm font-bold">{identity}</p>}
+      </header>
+      <div className="grid grid-cols-4 gap-2 text-center text-xs">
+        <Score label="논리" value={score.logic} />
+        <Score label="임팩트" value={score.impact} />
+        <Score label="톤" value={score.tone} />
+        <Score label="종합" value={score.total} bold />
+      </div>
+    </article>
   );
 }
 
