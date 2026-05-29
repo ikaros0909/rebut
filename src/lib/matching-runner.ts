@@ -35,15 +35,18 @@ async function resolveRematches(topicId: string): Promise<{
   fulfilledRematchIds: string[];
   botSubmissionsCreated: number;
 }> {
-  // 이번 topic 의 인간 입론 (userId → submissionId)
+  // 이번 topic 의 인간 입론 (userId → submission)
   const humanSubs = await prisma.submission.findMany({
     where: { topicId, authorType: "USER" },
-    select: { id: true, userId: true },
+    select: { id: true, userId: true, stance: true },
   });
-  const userIdToSubId = new Map<string, string>();
+  const userIdToSub = new Map<string, { id: string; stance: "FOR" | "AGAINST" | "NEUTRAL" | null }>();
   for (const s of humanSubs) {
-    if (s.userId) userIdToSubId.set(s.userId, s.id);
+    if (s.userId) userIdToSub.set(s.userId, { id: s.id, stance: s.stance });
   }
+  const userIdToSubId = new Map(
+    Array.from(userIdToSub.entries()).map(([uid, v]) => [uid, v.id]),
+  );
   if (userIdToSubId.size === 0) {
     return {
       priorityMatches: [],
@@ -88,12 +91,20 @@ async function resolveRematches(topicId: string): Promise<{
     const opponentSub = requesterWasBlue ? origin.redSubmission : origin.blueSubmission;
 
     if (opponentSub.authorType === "BOT") {
-      // 같은 봇으로 새 입론 생성 → 페어링
+      // 같은 봇으로 새 입론 생성 → 페어링. 봇은 도전자(인간) stance 반대로.
       const personaName = opponentSub.bot?.personaName;
       const personaIndex = PERSONAS.findIndex((p) => p.personaName === personaName);
       if (personaIndex < 0) continue;
 
-      const newBotSub = await createBotOpeningSubmission({ topicId, personaIndex });
+      const requesterStance = userIdToSub.get(req.requesterId)?.stance ?? null;
+      const force: "FOR" | "AGAINST" =
+        requesterStance === "FOR" ? "AGAINST" : "FOR";
+
+      const newBotSub = await createBotOpeningSubmission({
+        topicId,
+        personaIndex,
+        forceStance: force,
+      });
       botSubsCreated++;
 
       priorityMatches.push({
@@ -160,24 +171,39 @@ export async function runMatchingForTopic(topicId: string): Promise<RunMatchingR
     // Phase 1.5: 활성 도전 우선 페어링 (NEW)
     const rematchResult = await resolveRematches(topicId);
 
-    // Phase 2: 일반 인간 입론 수집 + plan (도전에 사용되지 않은 것만)
+    // Phase 2: 일반 인간 입론 수집 + plan (도전에 사용되지 않은 것만, stance 포함)
     const humanSubmissions = await prisma.submission.findMany({
       where: { topicId, authorType: "USER" },
-      select: { id: true },
+      select: { id: true, stance: true },
       orderBy: { createdAt: "asc" },
     });
-    const remainingHumanIds = humanSubmissions
-      .map((s) => s.id)
-      .filter((id) => !rematchResult.usedHumanSubIds.has(id));
+    const remainingHumans = humanSubmissions.filter(
+      (s) => !rematchResult.usedHumanSubIds.has(s.id),
+    );
     const plan = planMatches({
-      humanSubmissionIds: remainingHumanIds,
+      humanSubmissions: remainingHumans.map((s) => ({ id: s.id, stance: s.stance })),
       personaCount: PERSONAS.length,
     });
 
-    // Phase 3: 봇 입론 병렬 생성 (일반 매칭용 슬롯)
+    // Phase 3: 봇 입론 병렬 생성 (일반 매칭용 슬롯).
+    //   plan.matches 를 순회해 슬롯별 forceStance 추출 (stance 반대 매칭 강제).
+    const forceStanceBySlot = new Map<number, "FOR" | "AGAINST">();
+    for (const m of plan.matches) {
+      if (m.blue.type === "BOT_SLOT" && m.blueForceStance) {
+        forceStanceBySlot.set(m.blue.slotIndex, m.blueForceStance);
+      }
+      if (m.red.type === "BOT_SLOT" && m.redForceStance) {
+        forceStanceBySlot.set(m.red.slotIndex, m.redForceStance);
+      }
+    }
+
     const botCreationResults = await Promise.all(
-      plan.botSlotPersonaIndices.map((personaIndex) =>
-        createBotOpeningSubmission({ topicId, personaIndex }),
+      plan.botSlotPersonaIndices.map((personaIndex, slotIndex) =>
+        createBotOpeningSubmission({
+          topicId,
+          personaIndex,
+          forceStance: forceStanceBySlot.get(slotIndex),
+        }),
       ),
     );
     const slotToSubmissionId = new Map<number, string>();

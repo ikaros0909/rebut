@@ -3,6 +3,8 @@
 import { useState, useTransition, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 
+type Stance = "FOR" | "AGAINST" | "NEUTRAL";
+
 const MIN_CHARS = 50;
 const MAX_CHARS = 500;
 const TIMER_SECONDS = 60;
@@ -13,11 +15,11 @@ export function SubmissionForm({ topicId }: { topicId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [reason, setReason] = useState<string | null>(null);
   const [content, setContent] = useState("");
+  const [stance, setStance] = useState<Stance | null>(null);
   const [timeLeft, setTimeLeft] = useState(TIMER_SECONDS);
   const [started, setStarted] = useState(false);
   const taRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // 타이머 시작은 사용자의 첫 입력 시점
   useEffect(() => {
     if (!started || timeLeft <= 0) return;
     const id = setInterval(() => setTimeLeft((t) => Math.max(0, t - 1)), 1000);
@@ -34,6 +36,10 @@ export function SubmissionForm({ topicId }: { topicId: string }) {
     setError(null);
     setReason(null);
 
+    if (!stance) {
+      setError("입장(찬성/반대/중립)을 선택해주세요.");
+      return;
+    }
     if (content.length < MIN_CHARS) {
       setError(`${MIN_CHARS}자 이상 작성해주세요.`);
       taRef.current?.focus();
@@ -44,7 +50,7 @@ export function SubmissionForm({ topicId }: { topicId: string }) {
       const res = await fetch(`/api/topics/${topicId}/submissions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content }),
+        body: JSON.stringify({ content, stance }),
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as {
@@ -64,14 +70,49 @@ export function SubmissionForm({ topicId }: { topicId: string }) {
   const timeIsLow = timeLeft <= 10;
 
   return (
-    <form onSubmit={onSubmit} className="space-y-4">
+    <form onSubmit={onSubmit} className="space-y-5">
+      {/* 입장 선택 */}
+      <div className="space-y-2">
+        <div className="flex items-baseline justify-between">
+          <label className="text-sm font-bold uppercase tracking-wide text-white/70">
+            내 입장
+          </label>
+          <span className="text-xs text-white/40">반대 입장과 매칭됩니다</span>
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          <StanceButton
+            value="FOR"
+            current={stance}
+            onClick={setStance}
+            label="✓ 찬성"
+            disabled={pending}
+          />
+          <StanceButton
+            value="AGAINST"
+            current={stance}
+            onClick={setStance}
+            label="✗ 반대"
+            disabled={pending}
+          />
+          <StanceButton
+            value="NEUTRAL"
+            current={stance}
+            onClick={setStance}
+            label="∼ 중립"
+            disabled={pending}
+          />
+        </div>
+        {stance === "NEUTRAL" && (
+          <p className="text-xs text-white/40">중립은 어느 입장과도 매칭될 수 있습니다.</p>
+        )}
+      </div>
+
+      {/* 타이머 */}
       <div className="flex items-baseline justify-between">
         <h2 className="text-sm font-bold uppercase tracking-wide text-white/70">
           60초 안에 입론
         </h2>
-        <span
-          className={`font-mono text-sm ${timeIsLow ? "text-red-400" : "text-white/60"}`}
-        >
+        <span className={`font-mono text-sm ${timeIsLow ? "text-red-400" : "text-white/60"}`}>
           {timeLeft}s
         </span>
       </div>
@@ -112,7 +153,7 @@ export function SubmissionForm({ topicId }: { topicId: string }) {
 
       <button
         type="submit"
-        disabled={pending || content.length < MIN_CHARS}
+        disabled={pending || content.length < MIN_CHARS || !stance}
         className="w-full rounded-lg bg-white text-black font-bold py-3 hover:bg-white/90 disabled:opacity-50"
       >
         {pending ? "제출 중..." : "입론 제출"}
@@ -122,5 +163,38 @@ export function SubmissionForm({ topicId }: { topicId: string }) {
         제출 직후 AI 톤 검수를 거칩니다 (욕설/혐오/특정인 비방 차단).
       </p>
     </form>
+  );
+}
+
+function StanceButton({
+  value,
+  current,
+  onClick,
+  label,
+  disabled,
+}: {
+  value: Stance;
+  current: Stance | null;
+  onClick: (s: Stance) => void;
+  label: string;
+  disabled?: boolean;
+}) {
+  const selected = current === value;
+  const colorCls = selected
+    ? value === "FOR"
+      ? "bg-sky-500/20 border-sky-400 text-sky-100"
+      : value === "AGAINST"
+        ? "bg-rose-500/20 border-rose-400 text-rose-100"
+        : "bg-white/15 border-white/40 text-white"
+    : "border-white/20 text-white/60 hover:bg-white/5";
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={() => onClick(value)}
+      className={`rounded-lg border px-3 py-2.5 text-sm font-bold transition-colors disabled:opacity-50 ${colorCls}`}
+    >
+      {label}
+    </button>
   );
 }

@@ -2,6 +2,8 @@ import { parseModelKey, type ChatRequest, type ChatResponse } from "./types";
 import { openaiChat } from "./openai";
 import { geminiChat } from "./gemini";
 import { mockChat } from "./mock";
+import { getSetting } from "@/lib/settings/service";
+import { asBool } from "@/lib/settings/catalog";
 
 /**
  * 단일 진입점. modelKey 만 알면 어떤 provider 든 호출 가능.
@@ -12,7 +14,7 @@ import { mockChat } from "./mock";
  */
 export async function chat(modelKey: string, req: ChatRequest): Promise<ChatResponse> {
   // 전역 mock 모드 — 키 절약 + 결정적 테스트
-  if (process.env.USE_MOCK_AI === "true") {
+  if (asBool(await getSetting("USE_MOCK_AI"))) {
     const { model } = parseModelKey(modelKey);
     const res = await mockChat(req, model);
     return { ...res, modelKey };

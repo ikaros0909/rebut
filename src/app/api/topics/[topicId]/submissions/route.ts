@@ -79,6 +79,7 @@ export async function POST(
       authorType: "USER",
       userId: session.user.id,
       content: parsed.data.content,
+      stance: parsed.data.stance,
       toneCheckPassed: true,
       toneCheckNotes: null,
     },

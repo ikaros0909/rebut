@@ -2,15 +2,24 @@
 //
 // 두 잡:
 //   startDay() — 매일 20:00 KST. 가장 가까운 SCHEDULED 주제를 찾아 매칭 실행.
-//   closeDay() — 매일 22:00 KST. 모든 VOTING 매치 → CLOSED. Topic 도 자동 close.
+//   closeDay() — 매일 20:00 KST. 24h 라이프사이클 만료된 매치/주제 종료.
 //
 // 호출 경로:
 //   - instrumentation.ts (Next.js 시작 시 cron 등록)
 //   - /api/cron/{start-day,close-day} (외부 cron / 수동 트리거)
+//
+// 추가: syncTopicStatuses() — 매치 상태 기반으로 Topic.status 동기화.
+//   - 모든 매치 CLOSED → Topic CLOSED
+//   - 매치 중 일부 VOTING + 나머지 CLOSED → Topic VOTING
+//   - 매치 중 일부 REBUTTING/JUDGING → Topic REBUTTING
 
 import { prisma } from "@/lib/prisma";
 import { runMatchingForTopic } from "@/lib/matching-runner";
 import { runCloseForMatch } from "@/lib/close-runner";
+import { suggestTopic } from "@/lib/ai/topic-suggest";
+import { dailyDropAt } from "@/lib/time";
+
+const FULL_CYCLE_MS = 24 * 60 * 60 * 1000;
 
 export interface StartDayResult {
   topicId: string | null;
@@ -21,7 +30,7 @@ export interface StartDayResult {
 
 /**
  * 가장 가까운 미래/오늘 SCHEDULED 주제 중 인간 입론이 있는 첫 주제를 매칭.
- * 인간 입론 0인 주제는 건너뜀 (운영자가 별도로 정리할 때까지 cron 막지 않음).
+ * 인간 입론 0인 주제는 건너뜀.
  */
 export async function startDay(): Promise<StartDayResult> {
   const start = new Date();
@@ -33,7 +42,7 @@ export async function startDay(): Promise<StartDayResult> {
       status: "SCHEDULED",
     },
     orderBy: { scheduledDate: "asc" },
-    take: 20, // 안전 상한
+    take: 20,
   });
   if (topics.length === 0) {
     return { topicId: null, reason: "오늘/미래 SCHEDULED 주제 없음" };
@@ -43,7 +52,7 @@ export async function startDay(): Promise<StartDayResult> {
     const humanCount = await prisma.submission.count({
       where: { topicId: t.id, authorType: "USER" },
     });
-    if (humanCount === 0) continue; // 다음 주제 시도
+    if (humanCount === 0) continue;
     const matching = await runMatchingForTopic(t.id);
     return { topicId: t.id, topicTitle: t.title, matching };
   }
@@ -57,21 +66,35 @@ export async function startDay(): Promise<StartDayResult> {
 export interface CloseDayResult {
   matchesClosed: number;
   topicsClosed: number;
+  topicsSynced: number;
   failures: { matchId: string; error: string }[];
+  skipped: number;
 }
 
 /**
- * 모든 VOTING 매치를 CLOSED 로 전환. 그 매치의 Topic 도 자동 close (모든 매치가 CLOSED 면).
+ * 만료된 (scheduledDate + 24h 이전 시작) VOTING 매치를 CLOSED 로 전환.
+ * 아직 라이프사이클 만료 안 된 매치는 건드리지 않음.
+ *
+ * 이후 syncTopicStatuses() 호출로 Topic.status 도 동기화.
  */
 export async function closeDay(): Promise<CloseDayResult> {
+  const now = new Date();
+
+  // VOTING 매치 중 그 주제의 scheduledDate + 24h 가 지난 것만
   const votingMatches = await prisma.match.findMany({
     where: { status: "VOTING" },
-    select: { id: true, topicId: true },
+    select: { id: true, topicId: true, topic: { select: { scheduledDate: true } } },
   });
 
   const failures: { matchId: string; error: string }[] = [];
   let closed = 0;
+  let skipped = 0;
   for (const m of votingMatches) {
+    const closeAt = new Date(m.topic.scheduledDate.getTime() + FULL_CYCLE_MS);
+    if (now < closeAt) {
+      skipped++;
+      continue;
+    }
     try {
       await runCloseForMatch(m.id);
       closed++;
@@ -80,18 +103,126 @@ export async function closeDay(): Promise<CloseDayResult> {
     }
   }
 
-  // 영향 받은 Topic 들 중, 모든 매치가 CLOSED 인 것은 Topic 도 CLOSED 로 전이
-  const affectedTopicIds = Array.from(new Set(votingMatches.map((m) => m.topicId)));
+  // Topic 단위 status 동기화
+  const sync = await syncTopicStatuses();
+
+  return {
+    matchesClosed: closed,
+    topicsClosed: sync.topicsClosed,
+    topicsSynced: sync.topicsSynced,
+    failures,
+    skipped,
+  };
+}
+
+export interface SyncResult {
+  topicsSynced: number;
+  topicsClosed: number;
+}
+
+export interface AutoTopicResult {
+  created: boolean;
+  topicId?: string;
+  title?: string;
+  reason?: string;
+}
+
+/**
+ * 다음 라운드 (오늘 20:00 KST) 에 SCHEDULED 주제가 없으면 AI 로 자동 생성.
+ *
+ * 멱등:
+ *  - 같은 날에 이미 SCHEDULED/COLLECTING/MATCHING/REBUTTING/VOTING 주제 있으면 skip
+ *
+ * 정책:
+ *  - 매일 12:00 KST 쯤 호출하면 8시간 전에 자동 생성 (어드민 수동 보다 우선순위 낮음)
+ *  - 수동: /api/cron/auto-topic 으로 어드민 또는 외부 cron 호출 가능
+ */
+export async function autoCreateNextTopic(): Promise<AutoTopicResult> {
+  // 오늘 자정~내일 자정 (KST 기준 — UTC 로 변환)
+  // 단순화: 오늘 20:00 KST (= dailyDropAt(0)) 를 타겟으로
+  const target = dailyDropAt(0);
+  const dayStart = new Date(target);
+  dayStart.setUTCHours(target.getUTCHours() - target.getUTCHours()); // UTC 자정으로
+  dayStart.setUTCHours(0, 0, 0, 0);
+  const dayEnd = new Date(dayStart);
+  dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
+
+  // 이미 활성 주제 있는지
+  const existing = await prisma.topic.findFirst({
+    where: {
+      scheduledDate: { gte: dayStart, lt: dayEnd },
+      status: {
+        in: ["SCHEDULED", "COLLECTING", "MATCHING", "REBUTTING", "VOTING"],
+      },
+    },
+    select: { id: true, title: true },
+  });
+  if (existing) {
+    return {
+      created: false,
+      reason: `같은 날 이미 활성 주제 있음: "${existing.title}"`,
+    };
+  }
+
+  // AI 로 주제 생성
+  const suggestion = await suggestTopic();
+
+  const topic = await prisma.topic.create({
+    data: {
+      title: suggestion.title,
+      description: suggestion.description,
+      scheduledDate: target,
+      status: "SCHEDULED",
+    },
+    select: { id: true, title: true },
+  });
+
+  return { created: true, topicId: topic.id, title: topic.title };
+}
+
+/**
+ * 매치 상태 기반으로 Topic.status 자동 전이.
+ *
+ * 규칙 (활성 주제만 대상; CLOSED 는 skip):
+ *  - 매치 0개: 변경 없음
+ *  - 모든 매치 CLOSED: Topic → CLOSED
+ *  - 매치 중 VOTING 있고 REBUTTING 없음: Topic → VOTING
+ *  - 매치 중 REBUTTING/JUDGING/PAIRED 있음: Topic → REBUTTING
+ */
+export async function syncTopicStatuses(): Promise<SyncResult> {
+  const topics = await prisma.topic.findMany({
+    where: {
+      status: { in: ["SCHEDULED", "COLLECTING", "MATCHING", "REBUTTING", "VOTING"] },
+    },
+    select: {
+      id: true,
+      status: true,
+      matches: { select: { status: true } },
+    },
+  });
+
+  let synced = 0;
   let topicsClosed = 0;
-  for (const topicId of affectedTopicIds) {
-    const remainingOpen = await prisma.match.count({
-      where: { topicId, status: { not: "CLOSED" } },
-    });
-    if (remainingOpen === 0) {
-      await prisma.topic.update({ where: { id: topicId }, data: { status: "CLOSED" } });
-      topicsClosed++;
+
+  for (const t of topics) {
+    if (t.matches.length === 0) continue;
+    const allClosed = t.matches.every((m) => m.status === "CLOSED");
+    const hasPending = t.matches.some(
+      (m) => m.status === "PAIRED" || m.status === "REBUTTING" || m.status === "JUDGING",
+    );
+    const hasVoting = t.matches.some((m) => m.status === "VOTING");
+
+    let next: typeof t.status | null = null;
+    if (allClosed) next = "CLOSED";
+    else if (hasPending) next = "REBUTTING";
+    else if (hasVoting) next = "VOTING";
+
+    if (next && next !== t.status) {
+      await prisma.topic.update({ where: { id: t.id }, data: { status: next } });
+      synced++;
+      if (next === "CLOSED") topicsClosed++;
     }
   }
 
-  return { matchesClosed: closed, topicsClosed, failures };
+  return { topicsSynced: synced, topicsClosed };
 }

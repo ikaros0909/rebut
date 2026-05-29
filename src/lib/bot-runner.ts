@@ -7,14 +7,18 @@ import { prisma } from "@/lib/prisma";
 import { PERSONAS } from "@/lib/ai/personas";
 import { chat } from "@/lib/ai/provider";
 
-const STANCES = ["찬성", "반대"] as const;
-type Stance = (typeof STANCES)[number];
+type StanceKo = "찬성" | "반대";
+
+/** "FOR" | "AGAINST" → 한국어 라벨. */
+function stanceToKo(s: "FOR" | "AGAINST"): StanceKo {
+  return s === "FOR" ? "찬성" : "반대";
+}
 
 interface BuildArgsBase {
   topicTitle: string;
 }
 
-function buildOpeningPrompt({ topicTitle }: BuildArgsBase, stance: Stance) {
+function buildOpeningPrompt({ topicTitle }: BuildArgsBase, stance: StanceKo) {
   return `주제: "${topicTitle}"
 네 입장: ${stance}
 
@@ -40,12 +44,15 @@ ${opponentText}
 export interface BotSubmissionInput {
   topicId: string;
   personaIndex: number;
+  /** 강제할 입장. 없으면 50% 확률로 FOR/AGAINST. */
+  forceStance?: "FOR" | "AGAINST";
 }
 
 export interface CreatedBotSubmission {
   submissionId: string;
   personaIndex: number;
   personaName: string;
+  stance: "FOR" | "AGAINST";
 }
 
 /**
@@ -75,17 +82,19 @@ export async function createBotOpeningSubmission(
     );
   }
 
-  const stance = STANCES[Math.floor(Math.random() * STANCES.length)];
+  // forceStance 가 있으면 강제, 없으면 50/50 랜덤
+  const stance: "FOR" | "AGAINST" =
+    input.forceStance ?? (Math.random() < 0.5 ? "FOR" : "AGAINST");
 
   const res = await chat(persona.modelKey, {
     system: persona.systemPrompt,
     messages: [
-      { role: "user", content: buildOpeningPrompt({ topicTitle: topic.title }, stance) },
+      { role: "user", content: buildOpeningPrompt({ topicTitle: topic.title }, stanceToKo(stance)) },
     ],
     maxTokens: 500,
   });
 
-  const text = (res.text ?? "").trim().slice(0, 500); // 길이 안전장치
+  const text = (res.text ?? "").trim().slice(0, 500);
 
   const submission = await prisma.submission.create({
     data: {
@@ -93,7 +102,8 @@ export async function createBotOpeningSubmission(
       authorType: "BOT",
       botId: bot.id,
       content: text,
-      toneCheckPassed: true, // 봇은 사전에 톤 검증 프롬프트로 통제
+      stance,
+      toneCheckPassed: true,
     },
     select: { id: true },
   });
@@ -102,6 +112,7 @@ export async function createBotOpeningSubmission(
     submissionId: submission.id,
     personaIndex: input.personaIndex,
     personaName: persona.personaName,
+    stance,
   };
 }
 

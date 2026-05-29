@@ -1,20 +1,22 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import type { ChatFn } from "./types";
+import { requireSetting } from "@/lib/settings/service";
 
 let _client: GoogleGenerativeAI | null = null;
-function client(): GoogleGenerativeAI {
-  if (!_client) {
-    if (!process.env.GOOGLE_API_KEY) {
-      throw new Error("GOOGLE_API_KEY 가 설정되지 않았습니다.");
-    }
-    _client = new GoogleGenerativeAI(process.env.GOOGLE_API_KEY);
-  }
+let _cachedKey: string | null = null;
+
+async function client(): Promise<GoogleGenerativeAI> {
+  const apiKey = await requireSetting("GOOGLE_API_KEY", "Google Gemini API Key");
+  if (_client && _cachedKey === apiKey) return _client;
+  _client = new GoogleGenerativeAI(apiKey);
+  _cachedKey = apiKey;
   return _client;
 }
 
 export const geminiChat: ChatFn = async (req, model) => {
   const start = Date.now();
-  const generative = client().getGenerativeModel({
+  const c = await client();
+  const generative = c.getGenerativeModel({
     model,
     systemInstruction: req.system,
     generationConfig: {

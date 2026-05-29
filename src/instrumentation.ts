@@ -2,6 +2,9 @@
 //
 // 여기서 node-cron 으로 데일리 잡을 등록한다.
 // dev 서버에서도 호출되므로 개발 중 잡이 동작. 원하지 않으면 NODE_ENV 또는 ENABLE_CRON 으로 가드.
+//
+// 주의: 이 함수는 프로세스 시작 시 1회만 실행되므로
+// AppSetting 의 DAILY_MATCH_START_KST 를 변경해도 다음 재시작 전까지 반영되지 않는다.
 
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
@@ -11,12 +14,31 @@ export async function register() {
   }
 
   const cron = await import("node-cron");
-  const { startDay, closeDay } = await import("./lib/scheduler");
+  const { startDay, closeDay, autoCreateNextTopic } = await import("./lib/scheduler");
+  const { getSetting } = await import("./lib/settings/service");
 
-  // 매일 20:00 KST. 형식: 분 시 일 월 요일
-  // TZ 인자로 명시 (서버 timezone 무관하게)
+  // DAILY_MATCH_START_KST: HH:mm. AppSetting → .env → "20:00" 순.
+  // 형식 오류 시 안전하게 20:00 fallback.
+  const rawStart = (await getSetting("DAILY_MATCH_START_KST")) ?? "20:00";
+  const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(rawStart);
+  const hh = match ? Number(match[1]) : 20;
+  const mm = match ? Number(match[2]) : 0;
+  if (!match) {
+    console.warn(
+      `[scheduler] DAILY_MATCH_START_KST 형식 오류 ("${rawStart}") — 20:00 fallback 적용.`,
+    );
+  }
+
+  // closeDay 는 매치 시작 +2h. autoTopic 은 매치 시작 -8h (음수면 전날 처리).
+  const closeHh = (hh + 2) % 24;
+  const autoHh = (hh + 24 - 8) % 24;
+
+  const startPattern = `${mm} ${hh} * * *`;
+  const closePattern = `${mm} ${closeHh} * * *`;
+  const autoPattern = `${mm} ${autoHh} * * *`;
+
   cron.schedule(
-    "0 20 * * *",
+    startPattern,
     async () => {
       try {
         const r = await startDay();
@@ -28,9 +50,8 @@ export async function register() {
     { timezone: "Asia/Seoul" },
   );
 
-  // 매일 22:00 KST.
   cron.schedule(
-    "0 22 * * *",
+    closePattern,
     async () => {
       try {
         const r = await closeDay();
@@ -42,5 +63,21 @@ export async function register() {
     { timezone: "Asia/Seoul" },
   );
 
-  console.log("[scheduler] cron 등록 완료 — startDay 20:00 KST, closeDay 22:00 KST");
+  cron.schedule(
+    autoPattern,
+    async () => {
+      try {
+        const r = await autoCreateNextTopic();
+        console.log("[cron autoCreateNextTopic]", r);
+      } catch (e) {
+        console.error("[cron autoCreateNextTopic] 실패:", e);
+      }
+    },
+    { timezone: "Asia/Seoul" },
+  );
+
+  const fmt = (h: number) => `${String(h).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  console.log(
+    `[scheduler] cron 등록 완료 — autoTopic ${fmt(autoHh)} KST, startDay ${fmt(hh)} KST, closeDay ${fmt(closeHh)} KST`,
+  );
 }

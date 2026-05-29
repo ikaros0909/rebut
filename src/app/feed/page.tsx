@@ -1,8 +1,9 @@
 import Link from "next/link";
+import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import type { AiVerdict } from "@/lib/ai/judge";
-import { identityLabel, SIDE_INCLUDE, type IdentitySide } from "@/lib/identity";
-import { HiddenIdentity } from "@/components/hidden-identity";
+import { SIDE_INCLUDE, type IdentitySide } from "@/lib/identity";
+import { MatchMiniCard, type MatchCardData } from "@/components/match-mini-card";
 
 export const dynamic = "force-dynamic";
 
@@ -10,6 +11,9 @@ const TOPICS_PER_PAGE = 8;
 const MATCHES_PREVIEW = 6;
 
 export default async function FeedPage() {
+  const session = await auth();
+  const myUserId = session?.user?.id;
+
   // CONCEPT §4.④: 주제 단위로 묶어 보여줌. 매치는 주제 안에서 정렬.
   const topics = await prisma.topic.findMany({
     where: { status: { in: ["VOTING", "CLOSED"] } },
@@ -19,9 +23,16 @@ export default async function FeedPage() {
       matches: {
         orderBy: { revealedAt: "desc" },
         include: {
-          blueSubmission: { select: { authorType: true, ...SIDE_INCLUDE } },
-          redSubmission: { select: { authorType: true, ...SIDE_INCLUDE } },
-          votes: { select: { guessedBlueIsAi: true, guessedRedIsAi: true } },
+          blueSubmission: {
+            select: { authorType: true, userId: true, ...SIDE_INCLUDE },
+          },
+          redSubmission: {
+            select: { authorType: true, userId: true, ...SIDE_INCLUDE },
+          },
+          votes: {
+            // 통계 + 현재 사용자의 vote 둘 다 필요
+            select: { voterId: true, choice: true, guessedBlueIsAi: true, guessedRedIsAi: true },
+          },
         },
       },
     },
@@ -41,7 +52,7 @@ export default async function FeedPage() {
         {topics.length === 0 ? (
           <p className="text-white/50 text-sm">아직 종료된 토론이 없습니다.</p>
         ) : (
-          topics.map((t) => <TopicSection key={t.id} topic={t} />)
+          topics.map((t) => <TopicSection key={t.id} topic={t} myUserId={myUserId} />)
         )}
       </div>
     </main>
@@ -50,18 +61,33 @@ export default async function FeedPage() {
 
 // ─── 주제 섹션 ──────────────────────────────────────────────
 
-function TopicSection({
-  topic,
-}: {
-  topic: {
-    id: string;
-    title: string;
-    description: string | null;
-    status: string;
-    scheduledDate: Date;
-    matches: MatchData[];
-  };
-}) {
+type FeedMatch = {
+  id: string;
+  status: string;
+  aiVerdict: unknown;
+  blueVoteCount: number;
+  redVoteCount: number;
+  revealedAt: Date | null;
+  blueSubmission: IdentitySide & { userId: string | null };
+  redSubmission: IdentitySide & { userId: string | null };
+  votes: Array<{
+    voterId: string;
+    choice: "BLUE" | "RED";
+    guessedBlueIsAi: boolean | null;
+    guessedRedIsAi: boolean | null;
+  }>;
+};
+
+interface TopicData {
+  id: string;
+  title: string;
+  description: string | null;
+  status: string;
+  scheduledDate: Date;
+  matches: FeedMatch[];
+}
+
+function TopicSection({ topic, myUserId }: { topic: TopicData; myUserId?: string }) {
   const stats = computeStats(topic.matches);
   const isLive = topic.status === "VOTING";
   const visibleMatches = topic.matches.slice(0, MATCHES_PREVIEW);
@@ -117,7 +143,10 @@ function TopicSection({
       {/* 매치 미리보기 */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
         {visibleMatches.map((m) => (
-          <MatchMini key={m.id} match={m} />
+          <MatchMiniCard
+            key={m.id}
+            match={enrichForCard(m, myUserId)}
+          />
         ))}
       </div>
 
@@ -136,72 +165,20 @@ function TopicSection({
   );
 }
 
-// ─── 매치 미니 카드 ─────────────────────────────────────────
+// ─── 매치 → 카드 데이터 변환 (내 vote / 본인 매치 여부 주입) ──
 
-type MatchData = {
-  id: string;
-  status: string;
-  aiVerdict: unknown;
-  blueVoteCount: number;
-  redVoteCount: number;
-  revealedAt: Date | null;
-  blueSubmission: IdentitySide;
-  redSubmission: IdentitySide;
-  votes: Array<{ guessedBlueIsAi: boolean | null; guessedRedIsAi: boolean | null }>;
-};
-
-function MatchMini({ match }: { match: MatchData }) {
-  const v = match.aiVerdict as AiVerdict | null;
-  const isRevealed = !!match.revealedAt;
-  const blueId = isRevealed ? identityLabel(match.blueSubmission) : null;
-  const redId = isRevealed ? identityLabel(match.redSubmission) : null;
-  const totalVotes = match.blueVoteCount + match.redVoteCount;
-  const civicWinner =
-    totalVotes === 0
-      ? null
-      : match.blueVoteCount === match.redVoteCount
-        ? "DRAW"
-        : match.blueVoteCount > match.redVoteCount
-          ? "BLUE"
-          : "RED";
-  const disagreement = v && civicWinner && v.winner !== civicWinner;
-
-  return (
-    <Link
-      href={`/match/${match.id}`}
-      className="block border border-white/10 rounded-xl p-3 bg-white/[0.02] hover:bg-white/[0.05] hover:border-white/20 transition-all text-sm"
-    >
-      <div className="flex items-center gap-2 font-bold">
-        <span
-          className={`flex-1 truncate text-right ${v?.winner === "BLUE" ? "text-sky-300" : "text-sky-400/60"}`}
-        >
-          {blueId ?? <HiddenIdentity />}
-        </span>
-        <span className="text-white/30 text-xs">vs</span>
-        <span
-          className={`flex-1 truncate ${v?.winner === "RED" ? "text-rose-300" : "text-rose-400/60"}`}
-        >
-          {redId ?? <HiddenIdentity />}
-        </span>
-      </div>
-      <div className="mt-2 flex items-center justify-between text-xs text-white/40">
-        <span>
-          {v ? (v.winner === "DRAW" ? "DRAW" : v.winner === "BLUE" ? "청 승" : "홍 승") : match.status}
-        </span>
-        <span>표 {totalVotes}</span>
-        {disagreement && (
-          <span className="rounded bg-yellow-500/15 border border-yellow-500/30 px-1 py-0.5 text-yellow-300 text-[10px] font-bold">
-            🔥
-          </span>
-        )}
-      </div>
-      {v?.oneLiner && isRevealed && (
-        <p className="mt-2 text-xs text-white/60 line-clamp-1 italic">
-          &ldquo;{v.oneLiner}&rdquo;
-        </p>
-      )}
-    </Link>
+function enrichForCard(m: FeedMatch, myUserId?: string): MatchCardData {
+  const isMine = !!myUserId && (
+    m.blueSubmission.userId === myUserId || m.redSubmission.userId === myUserId
   );
+  const myVote = myUserId
+    ? m.votes.find((v) => v.voterId === myUserId)
+    : undefined;
+  return {
+    ...m,
+    isMine,
+    votes: myVote ? [{ choice: myVote.choice }] : [],
+  };
 }
 
 // ─── 통계 카드 ─────────────────────────────────────────────
@@ -233,7 +210,7 @@ function Stat({
 
 // ─── 통계 계산 ─────────────────────────────────────────────
 
-function computeStats(matches: MatchData[]) {
+function computeStats(matches: FeedMatch[]) {
   let blueWins = 0;
   let redWins = 0;
   let draws = 0;
@@ -261,7 +238,6 @@ function computeStats(matches: MatchData[]) {
       if (civic !== v.winner) disagreements++;
     }
 
-    // 정체 식별률: votes 의 추측을 실 정체와 비교
     const blueIsAi = m.blueSubmission.authorType === "BOT";
     const redIsAi = m.redSubmission.authorType === "BOT";
     for (const vt of m.votes) {

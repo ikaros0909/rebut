@@ -6,6 +6,8 @@
 // 컨셉 §4.⑤ 점수 가중치: 논리 40% + 임팩트 40% + 톤 20%
 
 import { chat } from "./provider";
+import { getSetting } from "@/lib/settings/service";
+import { asBool } from "@/lib/settings/catalog";
 
 const JUDGE_MODEL = "openai:gpt-4.1-mini";
 
@@ -57,7 +59,7 @@ JSON 외 다른 텍스트 절대 금지. 코드 블록 백틱도 쓰지 마라.`
 
 export async function judgeMatch(input: JudgeInput): Promise<AiVerdict> {
   // mock 모드: 결정적 가짜 verdict
-  if (process.env.USE_MOCK_AI === "true") {
+  if (asBool(await getSetting("USE_MOCK_AI"))) {
     return mockVerdict(input);
   }
 

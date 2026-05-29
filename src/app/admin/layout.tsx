@@ -26,6 +26,15 @@ export default async function AdminLayout({ children }: { children: React.ReactN
           <Link href="/admin/topics" className="hover:text-white">
             주제 관리
           </Link>
+          <Link href="/admin/users" className="hover:text-white">
+            회원 관리
+          </Link>
+          <Link href="/admin/bots" className="hover:text-white">
+            AI 봇
+          </Link>
+          <Link href="/admin/settings" className="hover:text-white">
+            설정
+          </Link>
         </nav>
       </div>
       <div className="flex-1 px-6 py-8 max-w-4xl w-full mx-auto">{children}</div>

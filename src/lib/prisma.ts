@@ -15,12 +15,15 @@ function createPrismaClient(): PrismaClient {
 
   const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL });
 
+  // 기본은 error + warn 만. 디버깅 시 PRISMA_DEBUG=true 로 query 로깅 활성.
+  const log =
+    process.env.PRISMA_DEBUG === "true"
+      ? (["query", "error", "warn"] as const)
+      : (["error", "warn"] as const);
+
   return new PrismaClient({
     adapter,
-    log:
-      process.env.NODE_ENV === "development"
-        ? ["query", "error", "warn"]
-        : ["error"],
+    log: [...log],
   });
 }
 

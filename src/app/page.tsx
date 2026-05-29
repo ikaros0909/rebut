@@ -20,8 +20,91 @@ type MatchForCard = {
   redSubmission: IdentitySide;
 };
 
+// 활성 주제 카드에 표시할 사용자 상태
+type UserTopicStatus =
+  | "anonymous" // 비로그인
+  | "not-submitted" // 입론 미제출 (SCHEDULED 만)
+  | "submitted-waiting" // 입론 제출 후 매칭 대기 (SCHEDULED)
+  | "matched-pending-rebuttal" // 매치 페어링됨, 반박 미작성
+  | "matched-rebutted" // 반박 제출, 채점/시민 평가 대기
+  | "match-closed" // 매치 종료 (정체 공개됨)
+  | "voted" // VOTING 주제에 투표 완료
+  | "spectator"; // VOTING 주제, 비참여, 미투표
+
+interface UserStatusResult {
+  status: UserTopicStatus;
+  matchId?: string;
+}
+
+async function getUserStatusForTopic(
+  topicId: string,
+  topicStatus: string,
+  userId: string | undefined,
+): Promise<UserStatusResult> {
+  if (!userId) return { status: "anonymous" };
+
+  // 본인 입론 있는지
+  const sub = await prisma.submission.findFirst({
+    where: { topicId, authorType: "USER", userId },
+    select: { id: true },
+  });
+
+  // 본인 매치
+  let matchId: string | undefined;
+  let hasMyRebuttal = false;
+  let matchStatus: string | undefined;
+  if (sub) {
+    const m = await prisma.match.findFirst({
+      where: {
+        topicId,
+        OR: [{ blueSubmissionId: sub.id }, { redSubmissionId: sub.id }],
+      },
+      select: {
+        id: true,
+        status: true,
+        blueSubmissionId: true,
+        blueRebuttal: true,
+        redRebuttal: true,
+      },
+    });
+    if (m) {
+      matchId = m.id;
+      matchStatus = m.status;
+      const iAmBlue = m.blueSubmissionId === sub.id;
+      hasMyRebuttal = iAmBlue ? !!m.blueRebuttal : !!m.redRebuttal;
+    }
+  }
+
+  // SCHEDULED/COLLECTING — 입론 받는 단계
+  if (topicStatus === "SCHEDULED" || topicStatus === "COLLECTING") {
+    if (!sub) return { status: "not-submitted" };
+    if (!matchId) return { status: "submitted-waiting" };
+    return {
+      status: hasMyRebuttal ? "matched-rebutted" : "matched-pending-rebuttal",
+      matchId,
+    };
+  }
+
+  // VOTING 주제
+  if (topicStatus === "VOTING") {
+    if (matchId) {
+      // 본인이 참여한 매치
+      if (matchStatus === "CLOSED") return { status: "match-closed", matchId };
+      return {
+        status: hasMyRebuttal ? "matched-rebutted" : "matched-pending-rebuttal",
+        matchId,
+      };
+    }
+    // 비참여 시민 — 투표했는지는 매치별. 여기선 단순히 "spectator" 로.
+    return { status: "spectator" };
+  }
+
+  return { status: "spectator" };
+}
+
 export default async function Home() {
   const session = await auth();
+  const userId = session?.user?.id;
 
   // CONCEPT §4.④: 매일 1주제. 홈은 "주제 단위" 카드.
   // 최근 종료된 주제 3개 + 진행 중 주제 (VOTING) + 예약된 주제 (다음 매치)
@@ -65,6 +148,14 @@ export default async function Home() {
   const heroOneLiner = pickHeroOneLiner(recentClosedTopics);
 
   const nextDropIso = nextDailyDropIso();
+
+  // 활성 주제 각각에 대한 사용자 상태 (버튼 라벨 동적 분기용)
+  const votingUserStatus = votingTopics[0]
+    ? await getUserStatusForTopic(votingTopics[0].id, votingTopics[0].status, userId)
+    : { status: "anonymous" as UserTopicStatus };
+  const openingUserStatus = upcomingTopic
+    ? await getUserStatusForTopic(upcomingTopic.id, upcomingTopic.status, userId)
+    : { status: "anonymous" as UserTopicStatus };
 
   return (
     <main className="flex-1">
@@ -112,14 +203,14 @@ export default async function Home() {
               <ActiveTopicCard
                 kind="voting"
                 topic={votingTopics[0]}
-                session={session !== null}
+                userStatus={votingUserStatus}
               />
             )}
             {upcomingTopic && (
               <ActiveTopicCard
                 kind="opening"
                 topic={upcomingTopic}
-                session={session !== null}
+                userStatus={openingUserStatus}
               />
             )}
           </div>
@@ -352,16 +443,17 @@ function StatBig({ label, value }: { label: string; value: number | string }) {
 function ActiveTopicCard({
   kind,
   topic,
-  session,
+  userStatus,
 }: {
   kind: "voting" | "opening";
   topic: { id: string; title: string; description: string | null; scheduledDate: Date; status: string };
-  session: boolean;
+  userStatus: UserStatusResult;
 }) {
   const isVoting = kind === "voting";
   const borderClass = isVoting ? "border-rose-500/40" : "border-sky-500/40";
   const bgClass = isVoting ? "bg-rose-500/[0.06]" : "bg-sky-500/[0.04]";
   const nextPhase = getNextPhaseAt(topic);
+  const cta = getCta(kind, topic.id, userStatus);
 
   return (
     <div className={`rounded-2xl border ${borderClass} ${bgClass} p-5 space-y-3 flex flex-col`}>
@@ -397,35 +489,22 @@ function ActiveTopicCard({
         </div>
       )}
 
-      <p className="text-xs text-white/40">
-        {isVoting
-          ? "정체는 매치 종료 시 공개됩니다. 매치를 보고 누가 AI 인지 추측해보세요."
-          : "오늘 20:00 KST 일괄 매칭 시작. 그 전까지는 언제든 입론 가능."}
-      </p>
+      {/* 사용자 상태별 안내 한 줄 */}
+      <p className="text-xs text-white/40">{cta.hint}</p>
 
       <div className="mt-auto pt-2 flex flex-wrap gap-2">
-        {isVoting ? (
-          <Link
-            href={`/topic/${topic.id}`}
-            className="rounded-lg bg-rose-500 text-white font-bold px-4 py-2 text-sm hover:bg-rose-400"
-          >
-            관전·투표 →
-          </Link>
-        ) : session ? (
-          <Link
-            href="/today"
-            className="rounded-lg bg-white text-black font-bold px-4 py-2 text-sm hover:bg-white/90"
-          >
-            입론 작성 →
-          </Link>
-        ) : (
-          <Link
-            href="/sign-up"
-            className="rounded-lg bg-white text-black font-bold px-4 py-2 text-sm hover:bg-white/90"
-          >
-            가입하고 입론 →
-          </Link>
-        )}
+        <Link
+          href={cta.href}
+          className={`rounded-lg font-bold px-4 py-2 text-sm ${
+            cta.primary
+              ? isVoting
+                ? "bg-rose-500 text-white hover:bg-rose-400"
+                : "bg-white text-black hover:bg-white/90"
+              : "border border-white/20 text-white/80 hover:bg-white/10"
+          }`}
+        >
+          {cta.label}
+        </Link>
         <Link
           href={`/topic/${topic.id}`}
           className="rounded-lg border border-white/20 px-4 py-2 text-sm hover:bg-white/10"
@@ -435,6 +514,106 @@ function ActiveTopicCard({
       </div>
     </div>
   );
+}
+
+interface CtaSpec {
+  label: string;
+  href: string;
+  hint: string;
+  primary: boolean;
+}
+
+function getCta(
+  kind: "voting" | "opening",
+  topicId: string,
+  s: UserStatusResult,
+): CtaSpec {
+  if (kind === "opening") {
+    switch (s.status) {
+      case "anonymous":
+        return {
+          label: "가입하고 입론 →",
+          href: "/sign-up",
+          hint: "오늘 20:00 KST 일괄 매칭 시작. 그 전까지는 언제든 입론 가능.",
+          primary: true,
+        };
+      case "not-submitted":
+        return {
+          label: "입론 작성 →",
+          href: "/today",
+          hint: "오늘 20:00 KST 일괄 매칭 시작. 그 전까지는 언제든 입론 가능.",
+          primary: true,
+        };
+      case "submitted-waiting":
+        return {
+          label: "내 입론 보기",
+          href: "/today",
+          hint: "✓ 입론 제출 완료. 매칭 시각까지 대기 중 (수정 불가).",
+          primary: false,
+        };
+      case "matched-pending-rebuttal":
+        return {
+          label: "반박하러 가기 →",
+          href: s.matchId ? `/match/${s.matchId}` : "/today",
+          hint: "✓ 매칭 완료. 상대 입론을 보고 60초 안에 반박을 작성하세요.",
+          primary: true,
+        };
+      case "matched-rebutted":
+        return {
+          label: "내 매치 보기",
+          href: s.matchId ? `/match/${s.matchId}` : "/today",
+          hint: "✓ 반박 제출 완료. 시민 평가 단계로 진행됩니다.",
+          primary: false,
+        };
+      default:
+        return {
+          label: "주제 보기",
+          href: `/topic/${topicId}`,
+          hint: "",
+          primary: false,
+        };
+    }
+  }
+
+  // VOTING (kind === "voting")
+  switch (s.status) {
+    case "anonymous":
+      return {
+        label: "관전·투표 →",
+        href: `/topic/${topicId}`,
+        hint: "정체는 매치 종료 시 공개됩니다. 누가 AI 인지 추측해보세요.",
+        primary: true,
+      };
+    case "matched-pending-rebuttal":
+      return {
+        label: "반박하러 가기 →",
+        href: s.matchId ? `/match/${s.matchId}` : `/topic/${topicId}`,
+        hint: "✓ 본인이 참여한 매치. 아직 반박 미작성.",
+        primary: true,
+      };
+    case "matched-rebutted":
+      return {
+        label: "내 매치 보기",
+        href: s.matchId ? `/match/${s.matchId}` : `/topic/${topicId}`,
+        hint: "✓ 본인 매치 진행 중. 시민 평가가 마감되면 정체가 공개됩니다.",
+        primary: false,
+      };
+    case "match-closed":
+      return {
+        label: "내 매치 결과 보기",
+        href: s.matchId ? `/match/${s.matchId}` : `/topic/${topicId}`,
+        hint: "✓ 본인 매치 종료. 결과 카드를 확인하세요.",
+        primary: false,
+      };
+    case "spectator":
+    default:
+      return {
+        label: "관전·투표 →",
+        href: `/topic/${topicId}`,
+        hint: "정체는 매치 종료 시 공개됩니다. 누가 AI 인지 추측해보세요.",
+        primary: true,
+      };
+  }
 }
 
 function pickHeroOneLiner(

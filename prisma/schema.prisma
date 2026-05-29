@@ -133,6 +133,8 @@ model Submission {
   // 정체 공개 후 닉네임 노출용. 매치 진행 중엔 include 하지 않거나 RSC 에서만 사용.
 
   content            String         @db.Text  // 60초 입론, 최대 500자
+  // stance: 매칭 시 반대 의견 우선 페어링용. NEUTRAL 또는 null 은 어느 쪽과도 페어링 가능.
+  stance             Stance?
   toneCheckPassed    Boolean        @default(false)
   toneCheckNotes     String?        @db.Text
 
@@ -148,6 +150,12 @@ model Submission {
 enum AuthorType {
   USER
   BOT
+}
+
+enum Stance {
+  FOR       // 찬성
+  AGAINST   // 반대
+  NEUTRAL   // 중립 / 모호한 주제
 }
 
 // 매치 (1쌍의 입론 + 1쌍의 반박)
@@ -216,6 +224,24 @@ model Vote {
 enum VoteChoice {
   BLUE
   RED
+}
+
+// ────────────────────────────────────────────────────────────
+// 운영 설정 (관리자 모드에서 관리; 비밀값은 AES-256-GCM 암호화)
+// ────────────────────────────────────────────────────────────
+// value 컬럼 포맷:
+//   - isSecret=true:  base64(iv(12B) || authTag(16B) || ciphertext)
+//   - isSecret=false: 평문 (UTF-8)
+// 마스터 키: .env 의 SETTINGS_MASTER_KEY (32바이트 base64)
+model AppSetting {
+  key       String   @id
+  value     String?  @db.Text
+  isSecret  Boolean  @default(false)
+  category  String   @default("general")
+  updatedAt DateTime @updatedAt
+  updatedBy String?
+
+  @@index([category])
 }
 
 // 복수전 요청

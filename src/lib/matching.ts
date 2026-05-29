@@ -1,23 +1,29 @@
 // 매칭 엔진 — 순수 함수 (LLM/DB 호출 없음).
 //
-// 입력: 인간 입론 ID 리스트 + 사용 가능한 봇 페르소나 풀
-// 출력: 매치 페어 + 각 페어의 종류 (HUMAN_HUMAN | HUMAN_BOT | BOT_BOT) + 필요한 추가 봇 입론 명세
+// 입력: 인간 입론 + (선택) stance + 봇 페르소나 풀
+// 출력: 매치 페어 + 각 페어의 종류 (HUMAN_HUMAN | HUMAN_BOT | BOT_BOT) + 봇 슬롯 명세
 //
-// 컨셉 §4.② 비율 (MVP 기본값):
+// 컨셉 §4.② 비율:
 //   AI vs AI       1~2 매치
 //   AI vs Human    4~5 매치
 //   Human vs Human 2~3 매치
-//   총합           ~9 매치
 //
-// 인간 입론이 적으면 매치 수가 자동으로 줄어든다 (인간 0명이면 컨셉상 의미 없음).
+// stance 정책 (2026-05-29 추가):
+//   - 인간끼리 페어링 시 stance 반대 쌍을 우선 매칭 (FOR↔AGAINST)
+//   - 같은 stance 끼리는 마지막에 fallback
+//   - NEUTRAL 또는 null 은 어느 쪽과도 매칭 가능 (wildcard)
+//   - 봇은 HB 매치에서 인간 stance 의 반대 stance 로 입론 생성 (bot-runner 가 처리)
 
 export type MatchKind = "HUMAN_HUMAN" | "HUMAN_BOT" | "BOT_BOT";
+export type Stance = "FOR" | "AGAINST" | "NEUTRAL" | null;
 
-/** 매치 페어 출력. blue/red 는 입론 ID 또는 "신규 봇 입론 슬롯" 자리표시자. */
 export interface PlannedMatch {
   kind: MatchKind;
   blue: PairSide;
   red: PairSide;
+  /** 봇 슬롯에 강제할 stance (HB 면 인간 반대, BB 면 한쪽 FOR/한쪽 AGAINST) */
+  blueForceStance?: "FOR" | "AGAINST";
+  redForceStance?: "FOR" | "AGAINST";
 }
 
 export type PairSide =
@@ -25,21 +31,17 @@ export type PairSide =
   | { type: "BOT_SLOT"; slotIndex: number; personaIndex: number };
 
 export interface MatchingConfig {
-  /** 총 매치 수 목표 */
   totalTarget: number;
-  /** AI vs AI 매치 수 목표 */
   aiAiTarget: number;
-  /** Human vs Human 매치 수 최대 (인간이 많아도 이 이상은 봇과 섞음) */
   humanHumanMax: number;
 }
 
 export const DEFAULT_MATCHING_CONFIG: MatchingConfig = {
   totalTarget: 9,
-  aiAiTarget: 1, // 1 또는 2. 매번 1로 시작; 향후 무작위 1~2.
+  aiAiTarget: 1,
   humanHumanMax: 3,
 };
 
-/** 결정적 랜덤화를 위해 seed 받는 셔플. Fisher-Yates. */
 function shuffleWithSeed<T>(arr: T[], seed: number): T[] {
   const out = arr.slice();
   let state = seed >>> 0;
@@ -51,30 +53,73 @@ function shuffleWithSeed<T>(arr: T[], seed: number): T[] {
   return out;
 }
 
+export interface HumanSub {
+  id: string;
+  stance: Stance;
+}
+
 export interface PlanMatchesInput {
-  humanSubmissionIds: string[];
-  /** 사용 가능한 봇 페르소나 수 (PERSONAS.length). 봇 슬롯은 이 풀에서 무작위 선택. */
+  /** 인간 입론 — id + stance. stance 정보가 없으면 stance: null 로 전달. */
+  humanSubmissions: HumanSub[];
   personaCount: number;
   config?: MatchingConfig;
-  /** 테스트용 시드. 없으면 Date.now() */
   seed?: number;
 }
 
 export interface PlanMatchesOutput {
   matches: PlannedMatch[];
-  /** 새로 생성해야 할 봇 입론의 총 개수 */
   botSlotsNeeded: number;
-  /** 각 슬롯에 어떤 페르소나를 쓸지 (personaIndex) */
   botSlotPersonaIndices: number[];
-  /** 통계 — 검증/로깅용 */
   breakdown: { HUMAN_HUMAN: number; HUMAN_BOT: number; BOT_BOT: number };
 }
 
 /**
- * 매치 계획만 생성. 봇 입론 텍스트 생성·DB 저장은 호출자(bot-runner)가 별도로 처리.
+ * 입력 stance 들을 받아 반대 stance 쌍을 우선 페어링하는 헬퍼.
+ *
+ * 정책:
+ *   1. (FOR ↔ AGAINST) 쌍 우선 매칭 (가장 좋은 매치)
+ *   2. (FOR ↔ NEUTRAL/null), (AGAINST ↔ NEUTRAL/null) 다음
+ *   3. 같은 stance 끼리 (FOR↔FOR, AGAINST↔AGAINST) 마지막 fallback
+ *
+ * 반환: { pairs: [a, b][], leftovers: 남은 단일 입론들 }
  */
+function pairByOppositeStance(
+  subs: HumanSub[],
+  maxPairs: number,
+  seed: number,
+): { pairs: [HumanSub, HumanSub][]; leftovers: HumanSub[] } {
+  const shuffled = shuffleWithSeed(subs, seed);
+  const fors = shuffled.filter((s) => s.stance === "FOR");
+  const againsts = shuffled.filter((s) => s.stance === "AGAINST");
+  const neutrals = shuffled.filter((s) => s.stance === "NEUTRAL" || s.stance == null);
+
+  const pairs: [HumanSub, HumanSub][] = [];
+
+  // 1) FOR ↔ AGAINST
+  while (pairs.length < maxPairs && fors.length > 0 && againsts.length > 0) {
+    pairs.push([fors.shift()!, againsts.shift()!]);
+  }
+  // 2) FOR ↔ NEUTRAL
+  while (pairs.length < maxPairs && fors.length > 0 && neutrals.length > 0) {
+    pairs.push([fors.shift()!, neutrals.shift()!]);
+  }
+  // 3) AGAINST ↔ NEUTRAL
+  while (pairs.length < maxPairs && againsts.length > 0 && neutrals.length > 0) {
+    pairs.push([againsts.shift()!, neutrals.shift()!]);
+  }
+  // 4) 같은 stance 끼리 (fallback)
+  for (const group of [fors, againsts, neutrals]) {
+    while (pairs.length < maxPairs && group.length >= 2) {
+      pairs.push([group.shift()!, group.shift()!]);
+    }
+  }
+
+  const leftovers = [...fors, ...againsts, ...neutrals];
+  return { pairs, leftovers };
+}
+
 export function planMatches({
-  humanSubmissionIds,
+  humanSubmissions,
   personaCount,
   config = DEFAULT_MATCHING_CONFIG,
   seed = Date.now() & 0xffffffff,
@@ -83,17 +128,12 @@ export function planMatches({
     throw new Error("personaCount 가 1 이상이어야 합니다.");
   }
 
-  const humans = shuffleWithSeed(humanSubmissionIds, seed);
-  const K = humans.length;
-
   const matches: PlannedMatch[] = [];
   const botSlotPersonaIndices: number[] = [];
   let nextSlot = 0;
 
-  // 봇 페르소나 분배 — 다양성을 위해 슬롯마다 페르소나 인덱스 round-robin + jitter
   function nextPersona(): number {
-    const idx = (botSlotPersonaIndices.length + (seed >> 4)) % personaCount;
-    return idx;
+    return (botSlotPersonaIndices.length + (seed >> 4)) % personaCount;
   }
   function newBotSlot(): PairSide {
     const personaIndex = nextPersona();
@@ -101,30 +141,33 @@ export function planMatches({
     return { type: "BOT_SLOT", slotIndex: nextSlot++, personaIndex };
   }
 
-  // Phase 1: Human vs Human (가능한 만큼, 단 max 까지)
-  const hhCount = Math.min(Math.floor(K / 2), config.humanHumanMax);
-  for (let i = 0; i < hhCount; i++) {
-    const a = humans.shift()!;
-    const b = humans.shift()!;
+  // Phase 1: Human vs Human — stance 반대 우선 페어링
+  const hhMax = Math.min(Math.floor(humanSubmissions.length / 2), config.humanHumanMax);
+  const { pairs: hhPairs, leftovers: hhLeftovers } = pairByOppositeStance(
+    humanSubmissions,
+    hhMax,
+    seed,
+  );
+  for (const [a, b] of hhPairs) {
     matches.push({
       kind: "HUMAN_HUMAN",
-      blue: { type: "USER_SUBMISSION", submissionId: a },
-      red: { type: "USER_SUBMISSION", submissionId: b },
+      blue: { type: "USER_SUBMISSION", submissionId: a.id },
+      red: { type: "USER_SUBMISSION", submissionId: b.id },
     });
   }
 
-  // Phase 2: 남은 인간은 모두 봇과 매칭
-  while (humans.length > 0) {
-    const h = humans.shift()!;
+  // Phase 2: 남은 인간 → 봇과 매칭. 봇은 인간 stance 반대로 강제.
+  for (const h of hhLeftovers) {
+    const force = oppositeOf(h.stance);
     matches.push({
       kind: "HUMAN_BOT",
-      blue: { type: "USER_SUBMISSION", submissionId: h },
+      blue: { type: "USER_SUBMISSION", submissionId: h.id },
       red: newBotSlot(),
+      redForceStance: force,
     });
   }
 
-  // Phase 3: 총 매치 수 채우기 위해 봇 매치 추가
-  // 단, AI vs AI 는 aiAiTarget 까지만, 나머지는 (인간 부족 시) 없음 — 인간이 0명이면 BOT_BOT 만 추가.
+  // Phase 3: BB 매치 추가 — 한쪽 FOR / 한쪽 AGAINST 강제
   const remaining = Math.max(0, config.totalTarget - matches.length);
   const aiAiToAdd = Math.min(config.aiAiTarget, remaining);
   for (let i = 0; i < aiAiToAdd; i++) {
@@ -132,9 +175,10 @@ export function planMatches({
       kind: "BOT_BOT",
       blue: newBotSlot(),
       red: newBotSlot(),
+      blueForceStance: "FOR",
+      redForceStance: "AGAINST",
     });
   }
-  // 남은 슬롯은 비워둠 (target 미달은 허용). 인간이 부족하면 무리하게 봇만 채우지 않음 (컨셉 보호).
 
   const breakdown = matches.reduce(
     (acc, m) => {
@@ -150,4 +194,11 @@ export function planMatches({
     botSlotPersonaIndices,
     breakdown,
   };
+}
+
+/** 인간 stance 의 반대. NEUTRAL/null 은 랜덤 (FOR 기본). */
+function oppositeOf(s: Stance): "FOR" | "AGAINST" {
+  if (s === "FOR") return "AGAINST";
+  if (s === "AGAINST") return "FOR";
+  return "AGAINST"; // NEUTRAL/null → AGAINST 로 (인간이 적당히 보이도록 봇은 명확한 입장 잡음)
 }

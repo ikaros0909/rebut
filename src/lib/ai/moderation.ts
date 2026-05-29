@@ -7,6 +7,8 @@
 // 컨셉: 사후 신고가 아니라 사전 게이트. 디씨화 방지의 핵심.
 
 import { chat } from "./provider";
+import { getSetting } from "@/lib/settings/service";
+import { asBool } from "@/lib/settings/catalog";
 
 const MODERATION_MODEL = "openai:gpt-5-mini";
 
@@ -38,7 +40,7 @@ export interface ModerationResult {
 export async function moderateContent(text: string): Promise<ModerationResult> {
   // mock 모드: 명백한 욕설 단어만 차단 (테스트용 휴리스틱).
   // 사용자에게 표시되는 메시지는 mock 임을 노출하지 않음.
-  if (process.env.USE_MOCK_AI === "true") {
+  if (asBool(await getSetting("USE_MOCK_AI"))) {
     const banned = ["씨발", "병신", "fuck", "shit"];
     const lowered = text.toLowerCase();
     if (banned.some((w) => lowered.includes(w))) {

@@ -17,9 +17,13 @@ console.log("config:", DEFAULT_MATCHING_CONFIG);
 console.log();
 
 for (const { K, label } of cases) {
-  const ids = Array.from({ length: K }, (_, i) => `u${i}`);
+  // 절반은 FOR, 절반은 AGAINST 로 가정 (stance 대립 시뮬레이션)
+  const subs = Array.from({ length: K }, (_, i) => ({
+    id: `u${i}`,
+    stance: i % 2 === 0 ? ("FOR" as const) : ("AGAINST" as const),
+  }));
   const out = planMatches({
-    humanSubmissionIds: ids,
+    humanSubmissions: subs,
     personaCount: 5,
     seed: 42,
   });
