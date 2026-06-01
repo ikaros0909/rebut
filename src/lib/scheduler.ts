@@ -67,6 +67,7 @@ export interface CloseDayResult {
   matchesClosed: number;
   topicsClosed: number;
   topicsSynced: number;
+  topicsExpired: number;
   failures: { matchId: string; error: string }[];
   skipped: number;
 }
@@ -106,10 +107,32 @@ export async function closeDay(): Promise<CloseDayResult> {
   // Topic 단위 status 동기화
   const sync = await syncTopicStatuses();
 
+  // 인간 입론 0 인 채로 라이프사이클 (+24h) 지난 SCHEDULED → EXPIRED 자동 아카이브.
+  // 메인/피드 노출에서 제외되고 어드민 토픽 목록에서만 정리 대상으로 보임.
+  const expiryThreshold = new Date(now.getTime() - FULL_CYCLE_MS);
+  const stale = await prisma.topic.findMany({
+    where: {
+      status: "SCHEDULED",
+      scheduledDate: { lt: expiryThreshold },
+    },
+    select: { id: true },
+  });
+  let topicsExpired = 0;
+  for (const t of stale) {
+    const humans = await prisma.submission.count({
+      where: { topicId: t.id, authorType: "USER" },
+    });
+    if (humans === 0) {
+      await prisma.topic.update({ where: { id: t.id }, data: { status: "EXPIRED" } });
+      topicsExpired++;
+    }
+  }
+
   return {
     matchesClosed: closed,
     topicsClosed: sync.topicsClosed,
     topicsSynced: sync.topicsSynced,
+    topicsExpired,
     failures,
     skipped,
   };
@@ -128,39 +151,41 @@ export interface AutoTopicResult {
 }
 
 /**
- * 다음 라운드 (오늘 20:00 KST) 에 SCHEDULED 주제가 없으면 AI 로 자동 생성.
+ * 다음 라운드 (오늘 20:00 KST) 에 토픽이 없으면 AI 로 자동 생성.
  *
  * 멱등:
- *  - 같은 날에 이미 SCHEDULED/COLLECTING/MATCHING/REBUTTING/VOTING 주제 있으면 skip
+ *  - 같은 날(KST) 에 어떤 status 든 토픽이 이미 있으면 skip
+ *    (CLOSED·EXPIRED 도 포함 — backfill 시 과거 종료 날에 중복 생성 방지)
  *
  * 정책:
- *  - 매일 12:00 KST 쯤 호출하면 8시간 전에 자동 생성 (어드민 수동 보다 우선순위 낮음)
+ *  - 매일 12:00 KST 쯤 호출하면 8시간 전에 자동 생성
  *  - 수동: /api/cron/auto-topic 으로 어드민 또는 외부 cron 호출 가능
+ *  - daysOffset: 음수면 과거 날짜 backfill 용. 기본 0 = 오늘.
  */
-export async function autoCreateNextTopic(): Promise<AutoTopicResult> {
+export async function autoCreateNextTopic(
+  options: { daysOffset?: number } = {},
+): Promise<AutoTopicResult> {
+  const daysOffset = options.daysOffset ?? 0;
   // 오늘 자정~내일 자정 (KST 기준 — UTC 로 변환)
-  // 단순화: 오늘 20:00 KST (= dailyDropAt(0)) 를 타겟으로
-  const target = dailyDropAt(0);
+  // 단순화: 그 날 20:00 KST (= dailyDropAt(daysOffset)) 를 타겟으로
+  const target = dailyDropAt(daysOffset);
   const dayStart = new Date(target);
   dayStart.setUTCHours(target.getUTCHours() - target.getUTCHours()); // UTC 자정으로
   dayStart.setUTCHours(0, 0, 0, 0);
   const dayEnd = new Date(dayStart);
   dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
 
-  // 이미 활성 주제 있는지
+  // 같은 날 토픽이 있으면 skip (status 무관 — 중복 생성 방지)
   const existing = await prisma.topic.findFirst({
     where: {
       scheduledDate: { gte: dayStart, lt: dayEnd },
-      status: {
-        in: ["SCHEDULED", "COLLECTING", "MATCHING", "REBUTTING", "VOTING"],
-      },
     },
-    select: { id: true, title: true },
+    select: { id: true, title: true, status: true },
   });
   if (existing) {
     return {
       created: false,
-      reason: `같은 날 이미 활성 주제 있음: "${existing.title}"`,
+      reason: `같은 날 이미 토픽 있음 (status=${existing.status}): "${existing.title}"`,
     };
   }
 

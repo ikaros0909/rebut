@@ -126,10 +126,19 @@ export default async function Home() {
         take: 3,
         include: { matches: { select: matchSelect } },
       }),
-      prisma.topic.findFirst({
-        where: { status: "SCHEDULED" },
-        orderBy: { scheduledDate: "asc" },
-      }),
+      // 메인 "다음 라운드" — 오늘/미래 SCHEDULED 만. 과거 SCHEDULED 잔재
+      // (인간 입론 0 으로 매칭 skip 된 토픽) 는 노출하지 않음.
+      (() => {
+        const start = new Date();
+        start.setHours(0, 0, 0, 0);
+        return prisma.topic.findFirst({
+          where: {
+            status: "SCHEDULED",
+            scheduledDate: { gte: start },
+          },
+          orderBy: { scheduledDate: "asc" },
+        });
+      })(),
       prisma.user.count(),
       prisma.match.count(),
       prisma.vote.count(),

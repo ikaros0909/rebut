@@ -17,6 +17,37 @@ export async function register() {
   const { startDay, closeDay, autoCreateNextTopic } = await import("./lib/scheduler");
   const { getSetting } = await import("./lib/settings/service");
 
+  // 부트 시 1회: dev 서버가 꺼져있던 동안 누락된 cron 일정을 보정.
+  //   - closeDay 1회: 라이프사이클 지난 매치/SCHEDULED 정리
+  //   - 지난 7일~오늘까지 daysOffset 별로 autoCreateNextTopic 호출 (멱등 — 이미 있는 날은 skip)
+  // 비용: AI 호출은 created 인 날만 발생. skip 은 가벼운 DB 쿼리.
+  void (async () => {
+    try {
+      const cr = await closeDay();
+      if (cr.matchesClosed || cr.topicsExpired || cr.topicsSynced) {
+        console.log(
+          `[boot closeDay] matchesClosed=${cr.matchesClosed} topicsExpired=${cr.topicsExpired} topicsSynced=${cr.topicsSynced}`,
+        );
+      }
+    } catch (e) {
+      console.error("[boot closeDay] 실패:", e);
+    }
+    let created = 0;
+    let skipped = 0;
+    for (let offset = -7; offset <= 0; offset++) {
+      try {
+        const r = await autoCreateNextTopic({ daysOffset: offset });
+        if (r.created) created++;
+        else skipped++;
+      } catch (e) {
+        console.error(`[boot backfill] offset=${offset} 실패:`, e);
+      }
+    }
+    if (created > 0) {
+      console.log(`[boot backfill] 누락된 날 ${created}건 자동 생성, ${skipped}건 skip`);
+    }
+  })();
+
   // DAILY_MATCH_START_KST: HH:mm. AppSetting → .env → "20:00" 순.
   // 형식 오류 시 안전하게 20:00 fallback.
   const rawStart = (await getSetting("DAILY_MATCH_START_KST")) ?? "20:00";
